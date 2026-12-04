@@ -22,7 +22,7 @@ from PySide6.QtDBus import QDBusConnection, QDBusMessage
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QSystemTrayIcon
 
-from kexp import APP_ID, APP_NAME
+from kexp import APP_ID, APP_NAME, ICON_NAME
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ class Notifier(QObject):
 
         args = [
             f"--app-name={APP_NAME}",
-            f"--app-icon={APP_ID}",
+            f"--app-icon={ICON_NAME}",
             f"--hint=string:desktop-entry:{APP_ID}",
             f"--expire-time={timeout_ms}",
             "--print-id",

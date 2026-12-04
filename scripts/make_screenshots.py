@@ -221,11 +221,12 @@ class DemoSpotify(QObject):
     state_changed = Signal()
     login_finished = Signal(bool, str)
     connected, display_name, client_id, playlist_url = True, "Demo Listener", "", ""
+    client_secret, needs_reconnect = "", False
 
     def is_saved(self, track) -> bool:
         return False
 
-    def sign_in(self, client_id: str) -> None:
+    def sign_in(self, client_id: str, client_secret: str) -> None:
         pass
 
     def sign_out(self) -> None:

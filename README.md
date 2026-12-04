@@ -48,10 +48,8 @@ theme.
 ```sh
 pip install --user --no-deps .   # dependencies come from your distribution
 install -Dm644 data/kexp.desktop ~/.local/share/applications/kexp.desktop
-install -Dm644 src/kexp/resources/icons/kexp.svg \
-    ~/.local/share/icons/hicolor/scalable/apps/kexp.svg
-install -Dm644 src/kexp/resources/icons/kexp-tray.svg \
-    ~/.local/share/icons/hicolor/scalable/status/kexp-tray.svg
+install -Dm644 src/kexp/resources/icons/kexp-bars.svg \
+    ~/.local/share/icons/hicolor/scalable/apps/kexp-bars.svg
 ```
 
 On GNOME, tray icons need the AppIndicator extension.
@@ -219,12 +217,20 @@ The dialog walks you through these steps:
    and choose **Create app**. Any name works.
 2. Under **Redirect URIs**, add `http://127.0.0.1/callback`, and tick
    **Web API**.
-3. Copy the app's **Client ID** into the dialog and choose **Connect in
-   browser**. Approve access on Spotify's page, and you're done.
+3. Open the app's **Settings** and copy its **Client ID** and **Client
+   secret** (*View client secret*) into the dialog. Choose **Connect in
+   browser**, approve access on Spotify's page, and you're done.
 
 Spotify requires the owner of that app to have **Premium**. Other people can
 use your app if you add them under **User Management** (up to five accounts).
-The app only asks for permission to read and edit your playlists.
+The app asks only for permission to create playlists and add songs to them
+(`playlist-modify-private`, `playlist-modify-public`), and to read your
+playlists so a song is never added twice (`playlist-read-private`). If
+Spotify grants less than that, the sign-in is refused with a message saying
+what's missing.
+
+If you connected with an earlier version of KEXP, the Spotify menu says
+**Sign-in needs renewing**: choose **Reconnect…** and add the Client Secret.
 
 **Finding the song.** KEXP's playlist sometimes logs titles differently from
 Spotify (*(edit)*, *feat.*, *Live on KEXP*, accents). The app tidies these up,
@@ -246,7 +252,7 @@ kexp -v         log details to the terminal (for troubleshooting)
 | Path | Contents |
 |---|---|
 | `~/.config/kexp/config.json` | Quality, volume, mute, sound preset, output device and the menu options. Saved automatically. |
-| `~/.config/kexp/spotify.json` | Spotify Client ID, sign-in tokens and saved songs. Readable only by you. Removed by **Disconnect** (except the Client ID). |
+| `~/.config/kexp/spotify.json` | Spotify Client ID and Secret, sign-in tokens and saved songs. Readable only by you. **Disconnect** removes everything except the Client ID and Secret. |
 | `~/.cache/kexp/artwork/` | Cover art cache (newest 200 images). Safe to delete. |
 
 ## How it fits into Plasma
@@ -255,9 +261,8 @@ kexp -v         log details to the terminal (for troubleshooting)
   scheme, Breeze icons and system fonts, and follows theme changes straight
   away. This needs the system PySide6 (the pacman package) and
   `plasma-integration`.
-- **The tray icon**, when stopped, is a one-colour icon that Plasma recolours
-  to suit the panel. While animating, the app draws each frame in the panel's
-  text colour. It reads that from your Plasma style (`~/.config/plasmarc`) and
+- **The tray icon** is the four-bar logo, standing still when stopped and
+  moving while playing. The app draws it in the panel's text colour. It reads that from your Plasma style (`~/.config/plasmarc`) and
   colour scheme (`~/.config/kdeglobals`), and redraws when you change either.
 - **The menu and notifications** are drawn by Plasma itself, so they always
   match your theme.
@@ -270,7 +275,7 @@ kexp -v         log details to the terminal (for troubleshooting)
 | No song notifications | Check that **Song notifications** is ticked, that Do Not Disturb is off, and *System Settings → Notifications → Applications → KEXP*. Air breaks never notify. |
 | The window ignores my theme | You are probably running a pip-installed PySide6. Use the distribution package. |
 | "Not in the archive yet" | That part of the show hasn't been published. Try again in a few hours. |
-| Spotify sign-in fails | Check that the redirect URI is exactly `http://127.0.0.1/callback`, that **Web API** is ticked, and that the app's owner has Premium. Another account must be added under **User Management**. |
+| Spotify sign-in fails | Check that the redirect URI is exactly `http://127.0.0.1/callback`, that **Web API** is ticked, and that the app's owner has Premium. Another account must be added under **User Management**. "Check the Client ID and Client Secret" means one of them is wrong, or the secret was rotated in the dashboard. |
 | "Not found on Spotify" | The song isn't on Spotify, or is listed too differently to match safely. Search for it in Spotify instead. |
 | No sound | Check **Output** in the tray menu, and that *KEXP* isn't muted in Plasma's volume control. Run `kexp -v` to see GStreamer errors; a missing plugin package (`gst-plugins-good`, `gst-libav`) shows up there. |
 | No media controls | Another copy of KEXP may already be running. Check with `busctl --user list \| grep mpris`. |
@@ -301,9 +306,11 @@ kexp -v         log details to the terminal (for troubleshooting)
   towards −16 dBFS, within −6 to +9 dB.
 - **Media controls:** an MPRIS2 service on the session bus
   (`org.mpris.MediaPlayer2.kexp`).
-- **Spotify:** sign-in uses Spotify's browser flow for desktop apps (PKCE),
-  so no secret is stored in the app. The browser returns to a one-time
-  listener on 127.0.0.1. Before adding a song, the app checks the playlist so
+- **Spotify:** sign-in uses Spotify's Authorization Code flow. The browser
+  returns to a one-time listener on 127.0.0.1, with a random `state` value
+  that must match. The app then exchanges the code for tokens, authenticating
+  with your Spotify app's Client ID and Secret, and renews the token the same
+  way. Before adding a song, the app checks the playlist so
   nothing is added twice, even after reconnecting.
 - **Tray bars:** the app keeps a copy of the decoded audio, time-stamped, and
   analyses each part as it is heard, so the bars stay in step with the sound
@@ -321,10 +328,6 @@ kexp -v -w         # run from the source tree, with logging and the window open
 pytest             # run the tests
 ruff check .       # lint
 ```
-
-Running from the source tree, the stopped tray icon follows the app's colour
-scheme rather than the panel's, because the icon isn't installed in the icon
-theme.
 
 To regenerate the screenshots after changing the UI:
 

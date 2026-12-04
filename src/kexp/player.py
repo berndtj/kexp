@@ -34,6 +34,7 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from kexp import ICON_NAME
 from kexp.loudness import Leveller
 from kexp.spectrum import SAMPLE_RATE as TAP_OUT_RATE
 from kexp.tracks import Show
@@ -228,7 +229,7 @@ class Player(QObject):
             # Shows up as "KEXP" with its icon in Plasma's volume control.
             props = Gst.Structure.new_from_string(
                 "props, media.role=(string)Music, application.name=(string)KEXP, "
-                "application.icon-name=(string)kexp, media.name=(string)KEXP"
+                f"application.icon-name=(string){ICON_NAME}, media.name=(string)KEXP"
             )
             sink.set_property("stream-properties", props)
         return sink

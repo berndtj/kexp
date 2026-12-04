@@ -1,11 +1,11 @@
 """Theme-aware icons, including the tray's four-bar logo.
 
 The tray logo is four vertical bars on a 22 px grid (Plasma's panel icon size).
-- Stopped: the bars stand at fixed heights. When installed, the icon is looked
-  up by name (hicolor/scalable/status/kexp-tray.svg), and Plasma recolours it
-  to fit the panel, as it does for its own symbolic icons.
-- Playing: the bars move with the music. Each frame is drawn here in the
-  panel's text colour, read from the Plasma settings.
+- Stopped: the bars stand still at fixed heights.
+- Playing: the bars move with the music.
+Both are drawn here, in the panel's text colour read from the Plasma settings,
+rather than looked up by icon name: a name lookup can return an older icon
+that Plasma has cached under the same name.
 """
 
 import configparser
@@ -25,10 +25,12 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QStyle
 
+from kexp import ICON_NAME
+
 ICON_DIR = resources.files("kexp") / "resources" / "icons"
 SP = QStyle.StandardPixmap
 
-# Tray logo geometry on a 22 px grid; must match resources/icons/kexp-tray.svg.
+# Tray logo geometry on a 22 px grid; kexp-bars.svg (the app icon) uses the same bars.
 GRID = 22
 BAR_X = (0, 6, 12, 18)
 BAR_WIDTH = 4
@@ -42,7 +44,8 @@ DARK_TEXT, LIGHT_TEXT = "#232629", "#fcfcfc"  # Breeze text colours
 
 
 def app_icon() -> QIcon:
-    return QIcon.fromTheme("kexp", QIcon(str(ICON_DIR / "kexp.svg")))
+    # The bundled file, not a theme lookup by name, which may be stale.
+    return QIcon(str(ICON_DIR / f"{ICON_NAME}.svg"))
 
 
 def themed(name: str, fallback: QStyle.StandardPixmap | None = None) -> QIcon:
@@ -119,8 +122,7 @@ def bars_icon(heights: tuple[int, ...], color: QColor) -> QIcon:
 
 
 def static_tray_icon(color: QColor) -> QIcon:
-    if QIcon.hasThemeIcon("kexp-tray"):
-        return QIcon.fromTheme("kexp-tray")  # by name: Plasma recolours it
+    """The bars logo standing still: shown while stopped or not animating."""
     return bars_icon(STATIC_HEIGHTS, color)
 
 

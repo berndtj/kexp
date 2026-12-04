@@ -1,15 +1,22 @@
 """Spotify: save songs to a "KEXP Favorites" playlist.
 
-Sign-in uses the Authorization Code flow with PKCE, so no client secret is
-needed. Each user registers their own Spotify app (Spotify's development
-mode requires it) and pastes its Client ID into the app. The browser returns
-to a one-shot listener on http://127.0.0.1:<random port>/callback.
+Sign-in uses Spotify's Authorization Code flow. Each user registers their own
+Spotify app (Spotify's development mode requires it) and pastes its Client ID
+and Client Secret into the app. The browser returns to a one-shot listener on
+http://127.0.0.1:<random port>/callback, with a random `state` that must match;
+the code is then exchanged for tokens, authenticated with the app's
+credentials (HTTP Basic), and the refresh token is renewed the same way.
 
-Tokens are kept in ~/.config/kexp/spotify.json, readable only by the user.
+The scopes asked for let the app create the playlist and add to it, private
+or public, and read it back to avoid duplicates. A stored sign-in that lacks
+any of them counts as disconnected, so the user is asked to connect again.
+
+Credentials and tokens are kept in ~/.config/kexp/spotify.json, readable
+only by the user.
 """
 
 import base64
-import hashlib
+import html
 import json
 import logging
 import os
@@ -40,11 +47,12 @@ log = logging.getLogger(__name__)
 AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
-SCOPES = "playlist-read-private playlist-modify-private playlist-modify-public"
+# Create and update playlists (private or public), and read them back.
+SCOPES = ("playlist-modify-private", "playlist-modify-public", "playlist-read-private")
 REDIRECT_TO_REGISTER = "http://127.0.0.1/callback"  # Spotify adds the port at sign-in
 PLAYLIST_NAME = "KEXP Favorites"
 PLAYLIST_DESCRIPTION = "Songs saved while listening to KEXP 90.3 FM."
-LOGIN_TIMEOUT_MS = 5 * 60_000
+LOGIN_TIMEOUT_MS = 15 * 60_000  # time to approve (and maybe paste)
 SEARCH_LIMIT = 10  # Spotify's maximum
 
 
@@ -82,11 +90,14 @@ class _Store:
         tmp.replace(self.path)
 
 
-def _pkce_pair() -> tuple[str, str]:
-    verifier = secrets.token_urlsafe(64)[:128]
-    digest = hashlib.sha256(verifier.encode()).digest()
-    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-    return verifier, challenge
+def basic_auth(client_id: str, client_secret: str) -> bytes:
+    """The Authorization header value for Spotify's token endpoint."""
+    pair = f"{client_id}:{client_secret}".encode()
+    return b"Basic " + base64.b64encode(pair)
+
+
+def has_scopes(granted: str | None) -> bool:
+    return set(SCOPES) <= set((granted or "").split())
 
 
 _DONE_PAGE = """<!doctype html><meta charset="utf-8"><title>KEXP</title>
@@ -115,8 +126,22 @@ class Spotify(QObject):
         return self._store.get("client_id", "")
 
     @property
+    def client_secret(self) -> str:
+        return self._store.get("client_secret", "")
+
+    @property
     def connected(self) -> bool:
-        return bool(self._store.get("refresh_token"))
+        """Signed in with the credentials and permissions saving needs."""
+        return bool(
+            self._store.get("refresh_token")
+            and self.client_secret
+            and has_scopes(self._store.get("scope"))
+        )
+
+    @property
+    def needs_reconnect(self) -> bool:
+        """Signed in before, but without a Client Secret or playlist scopes."""
+        return bool(self._store.get("refresh_token")) and not self.connected
 
     @property
     def display_name(self) -> str:
@@ -132,40 +157,40 @@ class Spotify(QObject):
 
     # --- sign-in ----------------------------------------------------------
 
-    def sign_in(self, client_id: str) -> None:
+    def sign_in(self, client_id: str, client_secret: str) -> None:
         """Open the browser at Spotify's consent page."""
         self._cancel_login()
-        client_id = client_id.strip()
+        client_id, client_secret = client_id.strip(), client_secret.strip()
         server = QTcpServer(self)
         if not server.listen(QHostAddress.SpecialAddress.LocalHost, 0):
             self.login_finished.emit(False, "Could not open a local port for the sign-in.")
             return
-        verifier, challenge = _pkce_pair()
         redirect = f"http://127.0.0.1:{server.serverPort()}/callback"
         state = secrets.token_urlsafe(16)
         timer = QTimer(self, singleShot=True)
         timer.timeout.connect(lambda: self._finish_login(False, "Sign-in timed out."))
         timer.start(LOGIN_TIMEOUT_MS)
         self._login = {
-            "server": server, "verifier": verifier, "state": state,
-            "redirect": redirect, "client_id": client_id, "timer": timer,
+            "server": server, "state": state, "redirect": redirect,
+            "client_id": client_id, "client_secret": client_secret, "timer": timer,
         }  # fmt: skip
         server.newConnection.connect(self._on_connection)
-        self._store.update(client_id=client_id)
+        self._store.update(client_id=client_id, client_secret=client_secret)
         query = urlencode({
             "client_id": client_id,
             "response_type": "code",
             "redirect_uri": redirect,
-            "code_challenge_method": "S256",
-            "code_challenge": challenge,
-            "scope": SCOPES,
+            "scope": " ".join(SCOPES),
             "state": state,
+            "show_dialog": "true",  # always show what is being granted
         })  # fmt: skip
+        log.info("spotify sign-in: waiting for the browser at %s", redirect)
         QDesktopServices.openUrl(QUrl(f"{AUTHORIZE_URL}?{query}"))
 
     def sign_out(self) -> None:
-        for key in ("access_token", "refresh_token", "expires_at", "user_id", "display_name",
-                    "playlist_id"):  # fmt: skip
+        # The app's Client ID and Secret stay, for reconnecting.
+        for key in ("access_token", "refresh_token", "expires_at", "scope", "user_id",
+                    "display_name", "playlist_id"):  # fmt: skip
             self._store.data.pop(key, None)
         self._store.update(saved={})
         self._playlist_uris = None
@@ -175,45 +200,65 @@ class Spotify(QObject):
         login = self._login
         if login is None:
             return
-        socket: QTcpSocket = login["server"].nextPendingConnection()
+        server: QTcpServer = login["server"]
+        while server.hasPendingConnections():  # browsers may open several
+            self._serve(server.nextPendingConnection())
+
+    def _serve(self, socket: QTcpSocket) -> None:
         buffer = bytearray()
+
+        def respond(status: str, body: bytes = b"") -> None:
+            socket.write(
+                f"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                + body
+            )
+            socket.disconnectFromHost()
 
         def on_ready() -> None:
             buffer.extend(bytes(socket.readAll().data()))
             if b"\r\n\r\n" not in buffer and len(buffer) < 16_384:
                 return
-            line = buffer.split(b"\r\n", 1)[0].decode("latin-1")
-            parts = line.split()
+            parts = buffer.split(b"\r\n", 1)[0].decode("latin-1").split()
             target = urlparse(parts[1]) if len(parts) >= 2 else urlparse("/")
-            if target.path != "/callback":
-                socket.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-                socket.disconnectFromHost()
+            if target.path != "/callback":  # e.g. /favicon.ico
+                respond("404 Not Found")
                 return
-            params = {k: v[0] for k, v in parse_qs(target.query).items()}
-            ok = params.get("state") == login["state"] and "code" in params
-            if ok:
-                page = _DONE_PAGE.format(heading="Connected to Spotify",
-                                         text="You can close this tab and return to KEXP.")  # fmt: skip
-            else:
-                reason = params.get("error", "the sign-in was not completed")
-                page = _DONE_PAGE.format(heading="Spotify sign-in failed",
-                                         text=f"Spotify said: {reason}. You can close this tab.")  # fmt: skip
-            body = page.encode()
-            socket.write(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
-                + body
-            )
-            socket.disconnectFromHost()
-            if ok:
-                self._exchange_code(params["code"])
-            else:
-                self._finish_login(
-                    False, f"Spotify sign-in failed: {params.get('error', 'cancelled')}."
-                )
+            ok, message = self.complete_sign_in(target.query)
+            heading = "Finishing sign-in…" if ok else "Spotify sign-in failed"
+            page = _DONE_PAGE.format(heading=heading, text=html.escape(message))
+            respond("200 OK", page.encode())
 
         socket.readyRead.connect(on_ready)
         socket.disconnected.connect(socket.deleteLater)
+
+    @property
+    def signing_in(self) -> bool:
+        return self._login is not None
+
+    def complete_sign_in(self, redirected: str) -> tuple[bool, str]:
+        """Finish the sign-in from where Spotify sent the browser: the
+        callback's query string, or the whole address pasted from the
+        browser when it could not reach the app. Returns (ok, message)."""
+        login = self._login
+        if login is None:
+            return False, "No sign-in is waiting. Choose Connect in KEXP to start again."
+        query = urlparse(redirected.strip()).query if "?" in redirected else redirected
+        params = {k: v[0] for k, v in parse_qs(query.strip()).items()}
+        if login.get("exchanging"):  # the same answer again (reload, paste after redirect)
+            return True, "KEXP is already finishing the sign-in. Return to KEXP."
+        if params.get("state") != login["state"]:
+            log.warning("spotify callback with a wrong or missing state")
+            if "code" in params or "error" in params:
+                return False, "This answer is from an older sign-in. Choose Connect again."
+            return False, "That address doesn't contain Spotify's answer."
+        if "code" not in params:
+            reason = params.get("error", "cancelled")
+            self._finish_login(False, f"Spotify sign-in failed: {reason}.")
+            return False, f"Spotify said: {reason}. You can close this tab."
+        login["exchanging"] = True
+        self._exchange_code(params["code"])
+        return True, "You can close this tab and return to KEXP."
 
     def _exchange_code(self, code: str) -> None:
         login = self._login
@@ -221,15 +266,23 @@ class Spotify(QObject):
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": login["redirect"],
-            "client_id": login["client_id"],
-            "code_verifier": login["verifier"],
         }
-        self._post_form(TOKEN_URL, form, self._on_tokens_for_login)
+        auth = basic_auth(login["client_id"], login["client_secret"])
+        self._post_form(TOKEN_URL, form, self._on_tokens_for_login, auth)
 
     def _on_tokens_for_login(self, status: int, data, _retry_after: int = 0) -> None:
         if status != 200 or not isinstance(data, dict) or "access_token" not in data:
+            error = data.get("error") if isinstance(data, dict) else None
             message = data.get("error_description") if isinstance(data, dict) else None
+            if error == "invalid_client":
+                message = "check the Client ID and Client Secret"
             self._finish_login(False, f"Spotify refused the sign-in ({message or status}).")
+            return
+        if not has_scopes(data.get("scope")):
+            missing = sorted(set(SCOPES) - set((data.get("scope") or "").split()))
+            self._finish_login(
+                False, f"Spotify did not grant playlist access ({', '.join(missing)})."
+            )
             return
         self._store_tokens(data)
         self._api("GET", "/me", self._on_me)
@@ -268,6 +321,8 @@ class Spotify(QObject):
         }
         if data.get("refresh_token"):
             changes["refresh_token"] = data["refresh_token"]
+        if data.get("scope"):
+            changes["scope"] = data["scope"]
         self._store.update(**changes)
 
     def _with_token(self, callback: Callable[[str | None], None]) -> None:
@@ -283,9 +338,9 @@ class Spotify(QObject):
             form = {
                 "grant_type": "refresh_token",
                 "refresh_token": self._store.get("refresh_token"),
-                "client_id": self.client_id,
             }
-            self._post_form(TOKEN_URL, form, self._on_refreshed)
+            auth = basic_auth(self.client_id, self.client_secret)
+            self._post_form(TOKEN_URL, form, self._on_refreshed, auth)
 
     def _on_refreshed(self, status: int, data, _retry_after: int = 0) -> None:
         token = None
@@ -301,11 +356,12 @@ class Spotify(QObject):
 
     # --- HTTP -------------------------------------------------------------
 
-    def _post_form(self, url: str, form: dict, callback) -> None:
+    def _post_form(self, url: str, form: dict, callback, authorization: bytes) -> None:
         request = QNetworkRequest(QUrl(url))
         request.setHeader(
             QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/x-www-form-urlencoded"
         )
+        request.setRawHeader(b"Authorization", authorization)
         request.setTransferTimeout(15_000)
         reply = self._net.post(request, QByteArray(urlencode(form).encode()))
         reply.finished.connect(lambda: self._done(reply, callback))

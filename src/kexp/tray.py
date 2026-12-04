@@ -284,8 +284,12 @@ class TrayIcon(QSystemTrayIcon):
             m.addSeparator()
             m.addAction(themed("system-log-out"), "Disconnect", self.spotify.sign_out)
         else:
-            m.addAction("Not connected").setEnabled(False)
-            m.addAction(themed("internet-web-browser"), "Connect…", self.connect_spotify)
+            if self.spotify.needs_reconnect:
+                m.addAction("Sign-in needs renewing").setEnabled(False)
+                m.addAction(themed("internet-web-browser"), "Reconnect…", self.connect_spotify)
+            else:
+                m.addAction("Not connected").setEnabled(False)
+                m.addAction(themed("internet-web-browser"), "Connect…", self.connect_spotify)
 
     def connect_spotify(self) -> None:
         if self._spotify_dialog is None:

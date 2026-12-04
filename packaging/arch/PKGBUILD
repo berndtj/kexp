@@ -49,9 +49,6 @@ package() {
 
   install -Dm644 data/kexp.desktop \
     "$pkgdir/usr/share/applications/kexp.desktop"
-  install -Dm644 src/kexp/resources/icons/kexp.svg \
-    "$pkgdir/usr/share/icons/hicolor/scalable/apps/kexp.svg"
-  # Symbolic tray icon, looked up by name so Plasma recolours it per panel.
-  install -Dm644 src/kexp/resources/icons/kexp-tray.svg \
-    "$pkgdir/usr/share/icons/hicolor/scalable/status/kexp-tray.svg"
+  install -Dm644 src/kexp/resources/icons/kexp-bars.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/kexp-bars.svg"
 }
