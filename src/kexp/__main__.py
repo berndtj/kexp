@@ -8,7 +8,9 @@ from kexp import __version__
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="kexp", description="KEXP 90.3 FM radio player for the system tray")
+    parser = argparse.ArgumentParser(
+        prog="kexp", description="KEXP 90.3 FM radio player for the system tray"
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("-p", "--play", action="store_true", help="start playing immediately")
     parser.add_argument("-w", "--window", action="store_true", help="open the Now Playing window")

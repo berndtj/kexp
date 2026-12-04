@@ -98,7 +98,9 @@ def play_icon(playing: bool) -> QIcon:
 
 def levels_to_heights(levels) -> tuple[int, ...]:
     """0..1 levels -> whole-pixel bar heights on the 22 px grid."""
-    return tuple(max(BAR_MIN, min(BAR_MAX, round(BAR_MIN + v * (BAR_MAX - BAR_MIN)))) for v in levels)
+    return tuple(
+        max(BAR_MIN, min(BAR_MAX, round(BAR_MIN + v * (BAR_MAX - BAR_MIN)))) for v in levels
+    )
 
 
 def bars_icon(heights: tuple[int, ...], color: QColor) -> QIcon:

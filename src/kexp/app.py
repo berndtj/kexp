@@ -11,8 +11,10 @@ from kexp.api import ApiClient
 from kexp.archive import Archive
 from kexp.config import Config
 from kexp.icons import app_icon
+from kexp.mpris import Mpris
 from kexp.nowplaying import NowPlaying
 from kexp.player import Player
+from kexp.showplaylist import ShowPlaylist
 from kexp.spotify import Spotify
 from kexp.tray import TrayIcon
 from kexp.visualizer import Visualizer
@@ -37,18 +39,41 @@ def run(argv: list[str], play: bool = False, show_window: bool = False) -> int:
     config = Config.load()
     api = ApiClient()
     archive = Archive(api)
-    player = Player(config.quality, config.volume, config.muted, resolver=archive.resolve)
+    player = Player(
+        config.quality,
+        config.volume,
+        config.muted,
+        resolver=archive.resolve,
+        sound=config.sound,
+        leveling=config.leveling,
+        output=config.output,
+    )
     nowplaying = NowPlaying(api, clock=player.airtime)
     player.source_changed.connect(nowplaying.reset)
+    # After a seek, ask for the song once the new position has settled.
+    player.position_jumped.connect(lambda: QTimer.singleShot(500, nowplaying.jump))
+    showplaylist = ShowPlaylist(api, archive, player)
     spotify = Spotify()
     visualizer = Visualizer(player, enabled=config.animate_icon)
     tray = TrayIcon(config, player, nowplaying, visualizer, archive, spotify)
-    window = NowPlayingWindow(player, nowplaying, archive, spotify, on_favorite=tray.save_current)
+    window = NowPlayingWindow(
+        player,
+        nowplaying,
+        archive,
+        spotify,
+        showplaylist,
+        on_favorite=tray.save_current,
+        on_save_track=tray.save_track,
+    )
     tray.open_window.connect(window.present)
+    mpris = Mpris(player, nowplaying, showplaylist, on_raise=window.present, on_quit=app.quit)
 
     player.volume_changed.connect(lambda v: config.update(volume=v))
     player.muted_changed.connect(lambda m: config.update(muted=m))
     player.quality_changed.connect(lambda q: config.update(quality=q))
+    player.sound_changed.connect(lambda s: config.update(sound=s))
+    player.leveling_changed.connect(lambda on: config.update(leveling=on))
+    player.output_changed.connect(lambda o: config.update(output=o))
 
     def update_polling(*_args) -> None:
         nowplaying.set_active(player.is_playing or window.isVisible())
@@ -73,7 +98,7 @@ def run(argv: list[str], play: bool = False, show_window: bool = False) -> int:
     timer.start(250)
 
     app.aboutToQuit.connect(player.stop)
-    app.aboutToQuit.connect(archive.close)
+    app.aboutToQuit.connect(mpris.close)
     code = app.exec()
     config.save()
     return code

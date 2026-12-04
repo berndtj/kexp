@@ -6,8 +6,7 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from kexp.api import USER_AGENT, ApiClient, api_url
-from kexp.archive_proxy import ArchiveProxy
+from kexp.api import ApiClient, api_url
 from kexp.tracks import Show, parse_shows, parse_streaming_url
 
 log = logging.getLogger(__name__)
@@ -15,9 +14,10 @@ log = logging.getLogger(__name__)
 ARCHIVE_DAYS = 14
 REFRESH_MS = 30 * 60_000
 
-# done(url, ok): url to play from the requested moment; (None, True) means
-# that moment is not in the archive; ok=False means the API was unreachable.
-ResolveDone = Callable[[str | None, bool], None]
+# done(url, offset, ok): the archive file holding the requested moment and how
+# many seconds into it that moment is; (None, 0, True) means the moment is not
+# in the archive; ok=False means the API was unreachable.
+ResolveDone = Callable[[str | None, float, bool], None]
 
 
 class Archive(QObject):
@@ -26,16 +26,12 @@ class Archive(QObject):
     def __init__(self, api: ApiClient, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._api = api
-        self._proxy = ArchiveProxy(USER_AGENT)
         self.shows: list[Show] = []
         self._timer = QTimer(self)
         self._timer.setInterval(REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         self.refresh()
-
-    def close(self) -> None:
-        self._proxy.close()
 
     def refresh(self) -> None:
         now = datetime.now().astimezone()
@@ -61,17 +57,19 @@ class Archive(QObject):
             self.shows_changed.emit()
 
     def resolve(self, when: datetime, done: ResolveDone) -> None:
-        """Find a stream URL that starts playing at `when`."""
-        url = api_url("/get_streaming_url/", timestamp=when.isoformat(timespec="seconds"), location=1)
+        """Find the archive file holding `when`, and the offset into it."""
+        url = api_url(
+            "/get_streaming_url/", timestamp=when.isoformat(timespec="seconds"), location=1
+        )
 
         def on_reply(data) -> None:
             if not isinstance(data, dict):
-                done(None, False)
+                done(None, 0.0, False)
                 return
             found = parse_streaming_url(data)
             if found is None:
-                done(None, True)
+                done(None, 0.0, True)
             else:
-                done(self._proxy.url_for(*found), True)
+                done(found[0], found[1], True)
 
         self._api.get_json(url, on_reply)

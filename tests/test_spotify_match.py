@@ -10,7 +10,12 @@ from kexp.tracks import Track
 
 
 def item(name, artists, album="", uri="spotify:track:x"):
-    return {"name": name, "uri": uri, "artists": [{"name": a} for a in artists], "album": {"name": album}}
+    return {
+        "name": name,
+        "uri": uri,
+        "artists": [{"name": a} for a in artists],
+        "album": {"name": album},
+    }
 
 
 def test_normalize_and_cleaning():
@@ -19,7 +24,9 @@ def test_normalize_and_cleaning():
     assert clean_title("Song - Live on KEXP") == "Song"
     assert clean_title("Song - Remastered 2011") == "Song"
     assert clean_title("Under Pressure - Pt. 2") == "Under Pressure - Pt. 2"  # not noise
-    assert primary_artist("Menahan Street Band feat. Arthur Verocai & Rogê") == "Menahan Street Band"
+    assert (
+        primary_artist("Menahan Street Band feat. Arthur Verocai & Rogê") == "Menahan Street Band"
+    )
     assert primary_artist("Simon & Garfunkel") == "Simon & Garfunkel"
 
 

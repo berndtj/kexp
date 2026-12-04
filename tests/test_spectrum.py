@@ -2,7 +2,7 @@ import pytest
 
 np = pytest.importorskip("numpy")
 
-from kexp.spectrum import FFT_SIZE, SAMPLE_RATE, BandAnalyzer, to_mono_float
+from kexp.spectrum import FFT_SIZE, SAMPLE_RATE, BandAnalyzer
 
 STEP = SAMPLE_RATE // 15  # samples per frame at 15 fps
 
@@ -48,11 +48,3 @@ def test_bars_fall_when_it_gets_quieter():
 def test_silence_stays_down():
     levels = play(BandAnalyzer(), np.zeros(FFT_SIZE * 4, np.float32))
     assert levels.max() == 0.0
-
-
-def test_to_mono_float():
-    stereo_i16 = np.array([32767, -32768, 16384, 16384], dtype=np.int16)
-    mono = to_mono_float(memoryview(stereo_i16.tobytes()), "int16", 2)
-    assert mono.shape == (2,) and abs(mono[0]) < 0.01 and abs(mono[1] - 0.5) < 0.01
-    assert to_mono_float(memoryview(b"\0" * 8), "float", 1).shape == (2,)
-    assert to_mono_float(memoryview(b""), "int32", 1) is None

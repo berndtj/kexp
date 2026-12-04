@@ -4,7 +4,13 @@ A system tray player for KEXP 90.3 FM, made for KDE Plasma and other Linux deskt
 
 - Plays the live stream in high quality (AAC 160 kbps) or standard quality
   (MP3 128 kbps).
-- Plays any show from the last two weeks of KEXP's archive.
+- Plays any show from the last two weeks of KEXP's archive, with a seek bar
+  that shows where each song starts, and previous/next song buttons.
+- Works with media keys, Plasma's media controls, the lock screen and KDE
+  Connect.
+- Lists the songs played recently, each with a heart to save it to Spotify.
+- Evens out the volume between live and archived shows, with sound presets
+  and a choice of output device.
 - Shows a desktop notification with the title, artist, album and cover art
   when the song changes.
 - Saves songs you like to a **KEXP Favorites** playlist on Spotify.
@@ -33,8 +39,9 @@ from the application launcher, or run `kexp`.
 
 ### Other distributions
 
-You need Python 3.11 or newer, PySide6 6.8 or newer with Qt Multimedia,
-numpy, and `notify-send` (libnotify). Use your distribution's PySide6 package
+You need Python 3.11 or newer, PySide6 6.8 or newer, PyGObject, numpy,
+`notify-send` (libnotify), and GStreamer 1.20 or newer with the base, good and
+libav plugin sets (plus the PipeWire plugin on PipeWire systems). Use your distribution's PySide6 package
 rather than pip's: pip's bundles its own Qt, which cannot load the Plasma
 theme.
 
@@ -81,6 +88,8 @@ tray icon** in the menu.
 | Archive | Lists the last two weeks of shows by name. Pick a show, then an airing. |
 | Quality | Chooses the live stream: AAC 160 kbps or MP3 128 kbps. |
 | Volume | Mute, plus volume steps. The window has a slider. |
+| Sound | Sound presets (Normal, More bass, Brighter, Clearer voices, Late night) and **Even out volume**. See [Sound](#sound). |
+| Output | Plays through the system default, or a device you choose (speakers, headphones, HDMI…). |
 | Spotify | Connect or disconnect your account, and open the KEXP Favorites playlist. |
 | Play on startup | Starts playing when the app launches. |
 | Song notifications | Shows a notification on each song change. |
@@ -90,9 +99,24 @@ tray icon** in the menu.
 
 Open it from the first menu item, or with `kexp --window`. It shows the cover
 art, title, artist, album and year, and the show and host. Below are
-play/stop, a heart to save the song to Spotify, mute and a volume slider. At the bottom are the status, a **Live**
-button (only while playing the archive) and an **Archive** button with the
-same show list as the tray menu.
+play/stop, a heart to save the song to Spotify, mute and a volume slider. Then
+come the status, a **Live** button (only while playing the archive) and an
+**Archive** button with the same show list as the tray menu.
+
+**Recently played** lists the last dozen songs, newest first, with cover art
+and the time each one aired. Each has a heart to save it to Spotify. While
+you're playing the archive, click a song to play from it.
+
+While playing the archive, the window also shows:
+
+- **A seek bar** spanning the show, from its start time to its end time. Each
+  song is a separate piece of the bar, and the song you're hearing is drawn
+  taller. Hover over the bar to see which song played when. Click or drag to
+  move.
+- **Previous song / back 15 minutes / forward 15 minutes / next song**
+  buttons, either side of play. Previous song works like a CD player: it goes
+  back to the start of the current song, or, in its first few seconds, to the
+  song before.
 
 ![Now Playing window, dark colour scheme, playing the archive](docs/screenshots/window-archive-dark.png)
 
@@ -101,6 +125,8 @@ same show list as the tray menu.
 | Space | Play / stop |
 | M | Mute / unmute |
 | F | Save the song to KEXP Favorites |
+| ← / → | Previous / next song (archive) |
+| Shift+← / Shift+→ | Back / forward 15 minutes (archive) |
 | Esc or Ctrl+W | Close the window (the app keeps running in the tray) |
 | Ctrl+Q | Quit |
 
@@ -114,6 +140,8 @@ into whatever aired next, like listening to the radio at that time.
 - The status line shows the show and when the audio was broadcast, for
   example *Archive: The Morning Show, Thu 3 Dec, 7:42 AM*.
 - **Stop** then **Play** resumes where you left off.
+- Move around with the window's seek bar, the previous/next song buttons, the
+  arrow keys, or your media keys.
 - Song titles, cover art and notifications follow the archive.
 - **Listen live** (tray) or **Live** (window) goes back to the broadcast.
 
@@ -122,6 +150,42 @@ hours after broadcast. If you pick something not published yet, a
 notification says so and the app switches to the live stream. The archive
 comes in one quality (MP3, 128 kbps), so the Quality menu applies to live
 only.
+
+### Media keys and Plasma's media controls
+
+KEXP shows up wherever Plasma lists media players: the **Media Player**
+widget in the panel or system tray, the lock screen, and KDE Connect on your
+phone. The play/pause key on your keyboard works too.
+
+- **Live:** play and stop, with the current song and cover art. Live has no
+  pause: Play always rejoins the broadcast.
+- **Archive:** also previous and next song, and a position bar spanning the
+  show that you can drag. Pause keeps your place.
+- Clicking the player's name (or *Raise*) opens the Now Playing window.
+
+### Sound
+
+Open **Sound** in the tray menu.
+
+- **Even out volume** (on by default). The live stream is mastered louder than
+  most archived shows, and archived shows differ from each other. This keeps
+  them at a similar loudness. It adjusts slowly (about 1 dB a second), so it
+  never pumps with the music. It only turns quiet material up by as much as
+  needed, and a limiter stops the boost from ever clipping.
+- **Presets:**
+
+  | Preset | What it does |
+  |---|---|
+  | Normal | Untouched. |
+  | More bass | +5 dB in the low end. |
+  | Brighter | +4 dB in the treble. |
+  | Clearer voices | Less boom, more presence: easier to follow talk on a laptop. |
+  | Late night | Softens loud peaks and trims the bass, for low-volume listening. |
+
+**Output** chooses where the sound goes. The list updates when you plug a
+device in or out. If the device you chose is unplugged, the app uses the
+system default until it's back. In Plasma's volume control, the stream is
+listed as *KEXP* with the app icon, so you can also move it there.
 
 ### Notifications
 
@@ -181,7 +245,7 @@ kexp -v         log details to the terminal (for troubleshooting)
 
 | Path | Contents |
 |---|---|
-| `~/.config/kexp/config.json` | Quality, volume, mute and the menu options. Saved automatically. |
+| `~/.config/kexp/config.json` | Quality, volume, mute, sound preset, output device and the menu options. Saved automatically. |
 | `~/.config/kexp/spotify.json` | Spotify Client ID, sign-in tokens and saved songs. Readable only by you. Removed by **Disconnect** (except the Client ID). |
 | `~/.cache/kexp/artwork/` | Cover art cache (newest 200 images). Safe to delete. |
 
@@ -208,6 +272,8 @@ kexp -v         log details to the terminal (for troubleshooting)
 | "Not in the archive yet" | That part of the show hasn't been published. Try again in a few hours. |
 | Spotify sign-in fails | Check that the redirect URI is exactly `http://127.0.0.1/callback`, that **Web API** is ticked, and that the app's owner has Premium. Another account must be added under **User Management**. |
 | "Not found on Spotify" | The song isn't on Spotify, or is listed too differently to match safely. Search for it in Spotify instead. |
+| No sound | Check **Output** in the tray menu, and that *KEXP* isn't muted in Plasma's volume control. Run `kexp -v` to see GStreamer errors; a missing plugin package (`gst-plugins-good`, `gst-libav`) shows up there. |
+| No media controls | Another copy of KEXP may already be running. Check with `busctl --user list \| grep mpris`. |
 | Silence after a network drop | The app retries after 2 s, 4 s, 8 s and so on, up to once a minute. The status line shows "Reconnecting…". |
 
 ## How it works
@@ -218,19 +284,31 @@ kexp -v         log details to the terminal (for troubleshooting)
   app checks it every 15 seconds, only while playing or while the window is
   open. For the archive, it asks which song was playing at the time being
   heard.
-- **Archive:** Qt's player can't jump to a point inside KEXP's long archive MP3s
-  (the jump stalls). So the app runs a small relay on 127.0.0.1. The relay
-  works out the byte position from the MP3's bitrate, requests the file from
-  there, and passes the audio to the player. It only accepts connections from
-  this computer, only forwards to KEXP's archive server, and needs a random
-  code that changes each run.
+- **Audio engine:** GStreamer. Audio is decoded, converted to 44.1 kHz float,
+  then runs through the volume leveller, a three-band EQ, a compressor (Late
+  night only) and a limiter (only while the leveller boosts), and out to
+  PipeWire. The network buffer holds 4 seconds, so short Wi-Fi drops don't
+  interrupt the music.
+- **Archive:** KEXP's API gives the 3-hour archive file holding a given moment,
+  and the offset into it. GStreamer opens the file and seeks there directly.
+  Seeking within the file is instant; a seek into another block looks that
+  block up first.
+- **Seek bar:** the songs come from the playlist for the show's time span. The
+  air time of what you hear is the file's start time plus the playback
+  position.
+- **Even out volume:** measures the loudness of what you've just heard (RMS,
+  ignoring silence), averaged over about 10 seconds, and moves the gain
+  towards −16 dBFS, within −6 to +9 dB.
+- **Media controls:** an MPRIS2 service on the session bus
+  (`org.mpris.MediaPlayer2.kexp`).
 - **Spotify:** sign-in uses Spotify's browser flow for desktop apps (PKCE),
   so no secret is stored in the app. The browser returns to a one-time
   listener on 127.0.0.1. Before adding a song, the app checks the playlist so
   nothing is added twice, even after reconnecting.
-- **Tray bars:** the app reads a copy of the decoded audio, measures four
-  frequency bands 15 times a second, and compares each band with its own
-  recent average.
+- **Tray bars:** the app keeps a copy of the decoded audio, time-stamped, and
+  analyses each part as it is heard, so the bars stay in step with the sound
+  even with the network buffer. It measures four frequency bands 15 times a
+  second and compares each band with its own recent average.
 
 ## Development
 
@@ -260,12 +338,13 @@ QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=kde python3 scripts/make_screensh
 src/kexp/
   __main__.py        Command line (argparse, logging)
   app.py             Starts Qt and connects the parts
-  player.py          Live and archive playback, reconnection, air time
+  player.py          GStreamer playback, seeking, sound processing, outputs
+  loudness.py        Volume leveller (numpy; unit tested)
   api.py             Async client for api.kexp.org
   archive.py         Two-week show list, archive stream lookup
-  archive_proxy.py   Local relay that starts archive MP3s at a given time
-  mp3.py             MP3 header parsing, for time -> byte position
-  nowplaying.py      Playlist polling (live or archive time), cover art
+  showplaylist.py    The archived show's songs; previous/next song, skipping
+  nowplaying.py      Playlist polling (live or archive time), recent songs, cover art
+  mpris.py           Media keys and Plasma media controls (MPRIS2 over D-Bus)
   spotify.py         Spotify sign-in, search and KEXP Favorites playlist
   spotify_match.py   Matching KEXP plays to Spotify tracks (no Qt; unit tested)
   spotify_dialog.py  "Connect Spotify" setup dialog
@@ -277,6 +356,8 @@ src/kexp/
   menus.py           Archive menu and label helpers
   tray.py            Tray icon, menu, song notifications
   window.py          Now Playing window
+  timeline.py        Song-aware seek bar
+  recentlist.py      Recently played list
   config.py          Settings file
   resources/icons/   App icon and tray icon (SVG)
 data/kexp.desktop    Launcher entry (also used for autostart)

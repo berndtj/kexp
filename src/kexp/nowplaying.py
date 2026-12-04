@@ -20,14 +20,18 @@ log = logging.getLogger(__name__)
 
 POLL_MS = 15_000
 ART_CACHE_LIMIT = 200
+RECENT_PLAYS = 15  # fetched per poll; air breaks are dropped from `recent`
+RECENT_SONGS = 12
 
 
 class NowPlaying(QObject):
     """`changed` fires whenever anything shown changes; `track_changed(Track)`
-    fires once per new play, after its artwork is ready (or unavailable)."""
+    fires once per new play, after its artwork is ready (or unavailable);
+    `recent_changed` when the list of recent songs (newest first) changes."""
 
     changed = Signal()
     track_changed = Signal(object)
+    recent_changed = Signal()
 
     def __init__(
         self,
@@ -49,6 +53,7 @@ class NowPlaying(QObject):
         self.show: Show | None = None
         self.artwork = QPixmap()
         self.artwork_path: Path | None = None
+        self.recent: list[Track] = []
 
     @property
     def active(self) -> bool:
@@ -68,7 +73,17 @@ class NowPlaying(QObject):
         self._busy = False
         self.track = self.show = self.artwork_path = None
         self.artwork = QPixmap()
+        self.recent = []
         self.changed.emit()
+        self.recent_changed.emit()
+        if self.active:
+            self.refresh()
+
+    def jump(self) -> None:
+        """The archive position moved: look again now, keeping what is shown
+        until the answer arrives (no flash of "Loading")."""
+        self._generation += 1
+        self._busy = False
         if self.active:
             self.refresh()
 
@@ -78,7 +93,7 @@ class NowPlaying(QObject):
         self._busy = True
         when = self._clock()
         before = when.isoformat(timespec="seconds") if when else None
-        url = api_url("/v2/plays/", limit=1, airdate_before=before)
+        url = api_url("/v2/plays/", limit=RECENT_PLAYS, airdate_before=before)
         self._get(url, self._on_plays, json=True)
 
     # --- request chain: plays -> (show) -> artwork -> emit ------------------
@@ -93,18 +108,26 @@ class NowPlaying(QObject):
         (self._api.get_json if json else self._api.get)(url, guarded)
 
     def _on_plays(self, data) -> None:
-        track = None
+        track, plays = None, []
         try:
             results = data.get("results") if isinstance(data, dict) else None
-            track = parse_play(results[0]) if results else None
+            plays = [parse_play(d) for d in results or []]
+            track = plays[0] if plays else None
         except (ValueError, KeyError, TypeError) as exc:
             log.warning("unexpected plays response: %s", exc)
+
+        recent = [t for t in plays if not t.airbreak][:RECENT_SONGS]
+        if plays and recent != self.recent:
+            self.recent = recent
+            self.recent_changed.emit()
 
         if track is None or (self.track and track.play_id == self.track.play_id):
             self._busy = False
             return
         if track.show_id and (self.show is None or self.show.show_id != track.show_id):
-            self._get(api_url(f"/v2/shows/{track.show_id}/"), lambda d: self._on_show(track, d), json=True)
+            self._get(
+                api_url(f"/v2/shows/{track.show_id}/"), lambda d: self._on_show(track, d), json=True
+            )
         else:
             self._load_art(track)
 
@@ -145,6 +168,27 @@ class NowPlaying(QObject):
         log.info("now playing: %s - %s", track.artist or "-", track.title)
         self.changed.emit()
         self.track_changed.emit(track)
+
+    def load_thumbnail(self, track: Track, done: Callable[[QPixmap], None]) -> None:
+        """Small cover art for a list row, from the shared artwork cache."""
+        url = track.thumbnail_url or track.image_url
+        if not url:
+            done(QPixmap())
+            return
+        path = self._art_dir / artwork_filename(url)
+        if path.is_file():
+            done(QPixmap(str(path)))
+            return
+
+        def on_data(data: bytes | None) -> None:
+            pixmap = QPixmap()
+            if data and pixmap.loadFromData(data):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                self._prune_cache()
+            done(pixmap)
+
+        self._api.get(url, on_data)
 
     def _prune_cache(self) -> None:
         files = sorted(self._art_dir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)

@@ -11,8 +11,9 @@ pkgdesc="KEXP 90.3 FM radio player for the system tray"
 arch=('any')
 url="https://www.kexp.org"
 license=('LicenseRef-unknown')
-depends=('python' 'pyside6' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' 'qt6-svg'
-         'hicolor-icon-theme' 'libnotify' 'python-numpy')
+depends=('python' 'pyside6' 'qt6-svg' 'python-gobject' 'python-numpy'
+         'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-libav' 'gst-plugin-pipewire'
+         'hicolor-icon-theme' 'libnotify')
 optdepends=('plasma-integration: follow the Plasma colour scheme, fonts and icons')
 makedepends=('python-build' 'python-installer' 'python-hatchling')
 checkdepends=('python-pytest')

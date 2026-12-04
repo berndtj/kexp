@@ -9,7 +9,8 @@ description = "A Linux system tray application"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "PySide6>=6.8",  # QAudioBufferOutput
+    "PySide6>=6.8",
+    "PyGObject>=3.42",  # GStreamer 1.20+ (audio engine)
     "numpy>=1.26",
 ]
 

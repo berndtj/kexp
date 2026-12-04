@@ -208,7 +208,9 @@ class Spotify(QObject):
             if ok:
                 self._exchange_code(params["code"])
             else:
-                self._finish_login(False, f"Spotify sign-in failed: {params.get('error', 'cancelled')}.")
+                self._finish_login(
+                    False, f"Spotify sign-in failed: {params.get('error', 'cancelled')}."
+                )
 
         socket.readyRead.connect(on_ready)
         socket.disconnected.connect(socket.deleteLater)
@@ -322,7 +324,9 @@ class Spotify(QObject):
             request.setTransferTimeout(15_000)
             data = QByteArray()
             if body is not None:
-                request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+                request.setHeader(
+                    QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json"
+                )
                 data = QByteArray(json.dumps(body).encode())
             reply = self._net.sendCustomRequest(request, method.encode(), data)
             reply.finished.connect(lambda: self._done(reply, retry_or_callback))
@@ -414,7 +418,11 @@ class Spotify(QObject):
                 self._add(track, match, done, label, retried=True)
                 return
             if status not in (200, 201):
-                done(SaveResult(False, f"Could not save to {PLAYLIST_NAME}", f"{label} (error {status})"))
+                done(
+                    SaveResult(
+                        False, f"Could not save to {PLAYLIST_NAME}", f"{label} (error {status})"
+                    )
+                )
                 return
             if self._playlist_uris is not None:
                 self._playlist_uris.add(match["uri"])

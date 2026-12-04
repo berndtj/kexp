@@ -29,6 +29,9 @@ class Config:
     autoplay: bool = False  # start playing when the app launches
     animate_icon: bool = True  # tray bars move with the music
     notifications: bool = True
+    sound: str = "normal"  # key into kexp.player.SOUNDS
+    leveling: bool = True  # even out loudness between live and archive
+    output: str = ""  # audio output device key; "" = system default
     path: Path = field(default_factory=lambda: config_dir() / "config.json", repr=False)
 
     @classmethod

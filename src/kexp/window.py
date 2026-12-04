@@ -23,10 +23,14 @@ from PySide6.QtWidgets import (
 from kexp import APP_NAME
 from kexp.archive import Archive
 from kexp.icons import app_icon, favorite_icon, play_icon, themed, volume_icon
-from kexp.menus import populate_archive_menu, source_text
+from kexp.menus import populate_archive_menu, source_text, time_text
 from kexp.nowplaying import NowPlaying
 from kexp.player import STREAMS, Player
+from kexp.recentlist import RecentList
+from kexp.showplaylist import SKIP, ShowPlaylist
 from kexp.spotify import PLAYLIST_NAME, Spotify
+from kexp.timeline import Timeline
+from kexp.tracks import Track
 
 ART_SIZE = 160
 ART_RADIUS = 6
@@ -98,13 +102,16 @@ class NowPlayingWindow(QWidget):
         nowplaying: NowPlaying,
         archive: Archive,
         spotify: Spotify,
+        showplaylist: ShowPlaylist,
         on_favorite,
+        on_save_track,
     ) -> None:
         super().__init__()
         self.player = player
         self.nowplaying = nowplaying
         self.archive = archive
         self.spotify = spotify
+        self.showplaylist = showplaylist
         self.setWindowTitle(f"{APP_NAME}: Now Playing")
         self.setWindowIcon(app_icon())
         self.setMinimumWidth(500)
@@ -136,6 +143,35 @@ class NowPlayingWindow(QWidget):
         self.volume.valueChanged.connect(player.set_volume)
         self.favorite_button = QToolButton(autoRaise=True)
         self.favorite_button.clicked.connect(on_favorite)
+
+        # Archive only: song-aware seek bar and transport buttons.
+        sp = showplaylist
+        self.previous_button = self._transport(
+            "media-skip-backward", "Previous song (←)", sp.previous_song
+        )
+        self.back_button = self._transport(
+            "media-seek-backward", "Back 15 minutes (Shift+←)", lambda: sp.skip(-SKIP)
+        )
+        self.forward_button = self._transport(
+            "media-seek-forward", "Forward 15 minutes (Shift+→)", lambda: sp.skip(SKIP)
+        )
+        self.next_button = self._transport("media-skip-forward", "Next song (→)", sp.next_song)
+        self.timeline = Timeline()
+        self.timeline.seek_requested.connect(player.seek_to)
+        self.show_start = _label(0.85, secondary=True)
+        self.show_end = _label(0.85, secondary=True)
+        for label in (self.show_start, self.show_end):
+            label.setWordWrap(False)
+        self.timeline_row = QWidget()
+        timeline_layout = QHBoxLayout(self.timeline_row)
+        timeline_layout.setContentsMargins(0, 0, 0, 0)
+        timeline_layout.addWidget(self.show_start)
+        timeline_layout.addWidget(self.timeline, 1)
+        timeline_layout.addWidget(self.show_end)
+
+        self.recent_label = _label(0.9, bold=True)
+        self.recent_label.setText("Recently played")
+        self.recent = RecentList(nowplaying, spotify, on_save=on_save_track, on_jump=self._jump_to)
         self.status = _label(0.9, secondary=True)
         self.status.setWordWrap(False)
 
@@ -155,7 +191,11 @@ class NowPlayingWindow(QWidget):
         self.archive_button.setMenu(self.archive_menu)
 
         controls = QHBoxLayout()
+        controls.addWidget(self.previous_button)
+        controls.addWidget(self.back_button)
         controls.addWidget(self.play_button)
+        controls.addWidget(self.forward_button)
+        controls.addWidget(self.next_button)
         controls.addWidget(self.favorite_button)
         controls.addWidget(self.mute_button)
         controls.addWidget(self.volume, 1)
@@ -167,8 +207,12 @@ class NowPlayingWindow(QWidget):
 
         layout = QVBoxLayout(self)
         layout.addLayout(top)
+        layout.addWidget(self.timeline_row)
         layout.addLayout(controls)
         layout.addLayout(source)
+        layout.addSpacing(layout.spacing())
+        layout.addWidget(self.recent_label)
+        layout.addWidget(self.recent, 1)
 
         # The archive air time advances every second; tick only while useful.
         self._clock = QTimer(self)
@@ -178,6 +222,10 @@ class NowPlayingWindow(QWidget):
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, player.toggle)
         QShortcut(QKeySequence(Qt.Key.Key_M), self, self.mute_button.toggle)
         QShortcut(QKeySequence(Qt.Key.Key_F), self, self.favorite_button.click)
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self, self.previous_button.click)
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self, self.next_button.click)
+        QShortcut(QKeySequence("Shift+Left"), self, self.back_button.click)
+        QShortcut(QKeySequence("Shift+Right"), self, self.forward_button.click)
         QShortcut(QKeySequence(QKeySequence.StandardKey.Close), self, self.close)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.close)
         QShortcut(QKeySequence(QKeySequence.StandardKey.Quit), self, QApplication.quit)
@@ -190,12 +238,26 @@ class NowPlayingWindow(QWidget):
             player.source_changed,
         ):
             signal.connect(self._refresh_controls)
+        player.position_jumped.connect(self._refresh_position)
+        showplaylist.changed.connect(self._refresh_timeline)
         nowplaying.changed.connect(self._refresh_track)
         spotify.state_changed.connect(self._refresh_track)
         archive.shows_changed.connect(self._fill_archive_menu)
         self._fill_archive_menu()
         self._refresh_controls()
         self._refresh_track()
+        self._refresh_timeline()
+
+    def _transport(self, icon: str, tip: str, slot) -> QToolButton:
+        button = QToolButton(autoRaise=True)
+        button.setIcon(themed(icon))
+        button.setToolTip(tip)
+        button.clicked.connect(slot)
+        return button
+
+    def _jump_to(self, track: Track) -> None:
+        if track.airdate is not None:
+            self.player.seek_to(track.airdate)
 
     def present(self) -> None:
         self.show()
@@ -239,14 +301,36 @@ class NowPlayingWindow(QWidget):
         self.mute_button.setChecked(p.muted)
         self.volume.setValue(p.volume)
         self.live_button.setVisible(not p.is_live)
+        archive = not p.is_live
+        for button in (
+            self.previous_button,
+            self.back_button,
+            self.forward_button,
+            self.next_button,
+        ):
+            button.setVisible(archive)
+        self.recent.set_can_jump(archive)
         self.status.setToolTip(STREAMS[p.quality][0] if p.is_live else "")
-        ticking = not p.is_live and p.is_playing and self.isVisible()
+        ticking = archive and p.is_playing and self.isVisible()
         if ticking != self._clock.isActive():
             self._clock.start() if ticking else self._clock.stop()
         self._refresh_status()
 
     def _refresh_status(self) -> None:
         self.status.setText(f"{self.player.status} · {source_text(self.player)}")
+        self._refresh_position()
+
+    def _refresh_position(self) -> None:
+        self.timeline.set_position(self.player.airtime())
+
+    def _refresh_timeline(self) -> None:
+        sp = self.showplaylist
+        self.timeline_row.setVisible(sp.active)
+        if sp.active:
+            self.timeline.set_show(sp.start, sp.end, sp.tracks)
+            self.show_start.setText(time_text(sp.start))
+            self.show_end.setText(time_text(sp.end))
+        self._refresh_position()
 
     def _fill_archive_menu(self) -> None:
         populate_archive_menu(self.archive_menu, self.archive.shows, self.player.play_archive)

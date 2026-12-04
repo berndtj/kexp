@@ -67,16 +67,3 @@ class BandAnalyzer:
         rate = np.where(target > self.levels, ATTACK, RELEASE)
         self.levels = self.levels + (target - self.levels) * rate
         return self.levels
-
-
-def to_mono_float(raw: memoryview, sample_format: str, channels: int) -> np.ndarray | None:
-    """Decode a raw PCM buffer ('float' or 'int16') into mono float32."""
-    if sample_format == "float":
-        data = np.frombuffer(raw, dtype=np.float32)
-    elif sample_format == "int16":
-        data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-    else:
-        return None
-    if channels > 1:
-        data = data[: len(data) - len(data) % channels].reshape(-1, channels).mean(axis=1)
-    return data

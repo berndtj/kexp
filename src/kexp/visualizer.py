@@ -1,21 +1,16 @@
-"""Feeds the player's decoded audio through BandAnalyzer and emits bar frames."""
+"""Feeds the audio the player has just played through BandAnalyzer and emits
+bar frames."""
 
 import math
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
-from PySide6.QtMultimedia import QAudioBuffer, QAudioBufferOutput, QAudioFormat
 
 from kexp.player import Player
-from kexp.spectrum import SAMPLE_RATE, BandAnalyzer, to_mono_float
+from kexp.spectrum import BandAnalyzer
 
 FPS = 15
 NO_AUDIO_AFTER_S = 0.5  # show the idle wave if no audio arrived for this long
-
-_FORMATS = {
-    QAudioFormat.SampleFormat.Float: "float",
-    QAudioFormat.SampleFormat.Int16: "int16",
-}
 
 
 class Visualizer(QObject):
@@ -30,14 +25,6 @@ class Visualizer(QObject):
         self._enabled = enabled
         self._analyzer = BandAnalyzer()
         self._last_audio = 0.0
-
-        fmt = QAudioFormat()
-        fmt.setSampleFormat(QAudioFormat.SampleFormat.Float)
-        fmt.setChannelCount(1)
-        fmt.setSampleRate(SAMPLE_RATE)
-        self._output = QAudioBufferOutput(fmt, self)
-        self._output.audioBufferReceived.connect(self._on_buffer)
-        player.set_audio_buffer_output(self._output)
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000 // FPS)
@@ -57,23 +44,16 @@ class Visualizer(QObject):
             self._analyzer.reset()
             self.frame.emit(None)
 
-    def _on_buffer(self, buffer: QAudioBuffer) -> None:
-        if not self._timer.isActive():
-            return
-        fmt = buffer.format()
-        kind = _FORMATS.get(fmt.sampleFormat())
-        samples = to_mono_float(buffer.constData(), kind or "", fmt.channelCount())
-        if samples is not None:
-            self._analyzer.push(samples)
-            self._last_audio = time.monotonic()
-
     def _tick(self) -> None:
         now = time.monotonic()
+        samples = self._player.take_audio()  # what was heard since the last frame
+        if samples is not None and len(samples):
+            self._analyzer.push(samples)
+            self._last_audio = now
         if now - self._last_audio > NO_AUDIO_AFTER_S:
             # Connecting / buffering: a slow ripple shows the app is working.
             levels = tuple(
-                0.2 + 0.25 * (1 + math.sin(2 * math.pi * 0.7 * now - i * 0.9)) / 2
-                for i in range(4)
+                0.2 + 0.25 * (1 + math.sin(2 * math.pi * 0.7 * now - i * 0.9)) / 2 for i in range(4)
             )
         else:
             levels = tuple(float(v) for v in self._analyzer.update())

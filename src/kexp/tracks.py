@@ -2,7 +2,7 @@
 
 import hashlib
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import PurePosixPath
 from urllib.parse import urlparse
 
@@ -18,6 +18,7 @@ class Track:
     thumbnail_url: str = ""
     show_id: int | None = None
     airbreak: bool = False
+    airdate: datetime | None = None  # when it started on air (timezone-aware)
 
     @property
     def album_line(self) -> str:
@@ -50,6 +51,7 @@ def parse_play(data: dict) -> Track:
         "image_url": _s(data.get("image_uri")),
         "thumbnail_url": _s(data.get("thumbnail_uri")),
         "show_id": data.get("show"),
+        "airdate": _datetime(data.get("airdate")),
     }
     if data.get("play_type") != "trackplay":
         return Track(title="Air break", airbreak=True, **common)
@@ -60,6 +62,12 @@ def parse_play(data: dict) -> Track:
         release_year=_s(data.get("release_date"))[:4],
         **common,
     )
+
+
+def parse_plays(results: list[dict]) -> list[Track]:
+    """Plays with a known air date, oldest first."""
+    plays = [parse_play(d) for d in results]
+    return sorted((t for t in plays if t.airdate), key=lambda t: t.airdate)
 
 
 def _datetime(value) -> datetime | None:
@@ -122,3 +130,53 @@ def artwork_filename(url: str) -> str:
     if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
         suffix = ".jpg"
     return hashlib.sha1(url.encode()).hexdigest()[:20] + suffix
+
+
+# --- archive navigation (tracks oldest first, as parse_plays returns them) ----
+
+RESTART_WITHIN = timedelta(seconds=5)  # "previous" restarts the song after this
+
+
+def show_span(
+    shows: list[Show], when: datetime, now: datetime
+) -> tuple[Show, datetime, datetime] | None:
+    """The show on air at `when`, with its start and end (the next show's
+    start, or `now` for the show still on air)."""
+    on_air = [s for s in shows if s.start <= when]
+    if not on_air:
+        return None
+    show = max(on_air, key=lambda s: s.start)
+    later = [s.start for s in shows if s.start > show.start]
+    return show, show.start, min(later) if later else max(now, when)
+
+
+def songs(tracks: list[Track]) -> list[Track]:
+    return [t for t in tracks if not t.airbreak]
+
+
+def current_play(tracks: list[Track], when: datetime) -> Track | None:
+    """The play (song or air break) on air at `when`."""
+    current = None
+    for track in tracks:
+        if track.airdate > when:
+            break
+        current = track
+    return current
+
+
+def previous_song_start(tracks: list[Track], when: datetime) -> datetime | None:
+    """Like a CD player: back to the start of this song, or, within the first
+    few seconds of it, to the start of the song before."""
+    starts = [t.airdate for t in songs(tracks) if t.airdate <= when]
+    if not starts:
+        return None
+    if when - starts[-1] > RESTART_WITHIN or len(starts) == 1:
+        return starts[-1]
+    return starts[-2]
+
+
+def next_song_start(tracks: list[Track], when: datetime) -> datetime | None:
+    for track in songs(tracks):
+        if track.airdate > when:
+            return track.airdate
+    return None

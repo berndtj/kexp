@@ -31,7 +31,7 @@ from kexp.icons import (
 from kexp.menus import airtime_text, menu_text, populate_archive_menu, source_text
 from kexp.notifier import Notifier
 from kexp.nowplaying import NowPlaying
-from kexp.player import STREAMS, Player, Status
+from kexp.player import SOUNDS, STREAMS, Player, Status
 from kexp.spotify import PLAYLIST_NAME, SaveResult, Spotify
 from kexp.spotify_dialog import SpotifyDialog
 from kexp.tracks import Track
@@ -73,8 +73,16 @@ class TrayIcon(QSystemTrayIcon):
 
         self.activated.connect(self._on_activated)
         player.status_changed.connect(self._refresh)
-        for signal in (player.volume_changed, player.muted_changed, player.quality_changed):
+        for signal in (
+            player.volume_changed,
+            player.muted_changed,
+            player.quality_changed,
+            player.sound_changed,
+            player.leveling_changed,
+        ):
             signal.connect(self._refresh)
+        player.output_changed.connect(self._fill_output_menu)
+        player.outputs_changed.connect(self._fill_output_menu)
         player.stream_lost.connect(self._on_stream_lost)
         player.source_changed.connect(self._refresh)
         player.archive_unavailable.connect(self._on_archive_unavailable)
@@ -136,6 +144,24 @@ class TrayIcon(QSystemTrayIcon):
             self.volume_menu.addAction(action)
             self.volume_actions[step] = action
 
+        self.sound_menu = m.addMenu(themed("view-media-equalizer"), "Sound")
+        group = QActionGroup(self.sound_menu)
+        self.sound_actions: dict[str, QAction] = {}
+        for key, (label, _gains, _compress) in SOUNDS.items():
+            action = QAction(label, group, checkable=True)
+            action.triggered.connect(lambda _=False, k=key: self.player.set_sound(k))
+            self.sound_menu.addAction(action)
+            self.sound_actions[key] = action
+        self.sound_menu.addSeparator()
+        self.leveling_action = self.sound_menu.addAction("Even out volume")
+        self.leveling_action.setCheckable(True)
+        self.leveling_action.setToolTip("Keeps live and archived shows at a similar loudness")
+        self.leveling_action.triggered.connect(self.player.set_leveling)
+
+        self.output_menu = m.addMenu(themed("audio-speakers"), "Output")
+        self.output_menu.aboutToShow.connect(self._fill_output_menu)
+        self._fill_output_menu()
+
         self.spotify_menu = m.addMenu(themed("folder-favorites"), "Spotify")
         self._fill_spotify_menu()
         m.addSeparator()
@@ -184,6 +210,9 @@ class TrayIcon(QSystemTrayIcon):
         for step, action in self.volume_actions.items():
             action.setChecked(step == p.volume)
         self.volume_menu.setIcon(volume_icon(p.volume, p.muted))
+        for key, action in self.sound_actions.items():
+            action.setChecked(key == p.sound)
+        self.leveling_action.setChecked(p.leveling)
 
         tooltip = [f"{APP_NAME}: {status} · {source}"]
         if track and p.status == Status.PLAYING:
@@ -224,6 +253,23 @@ class TrayIcon(QSystemTrayIcon):
         a.setEnabled(song and not saved)
         a.setIcon(favorite_icon(saved))
         a.setText(f"Saved in {PLAYLIST_NAME}" if saved else f"Save to {PLAYLIST_NAME}")
+
+    def _fill_output_menu(self, *_args) -> None:
+        menu = self.output_menu
+        menu.clear()
+        group = QActionGroup(menu)
+        outputs = self.player.outputs()
+        keys = {o.key for o in outputs}
+        for output in outputs:
+            action = QAction(menu_text(output.name), group, checkable=True)
+            action.setChecked(output.key == self.player.output)
+            action.triggered.connect(lambda _=False, k=output.key: self.player.set_output(k))
+            menu.addAction(action)
+        if self.player.output not in keys:  # chosen device unplugged
+            missing = QAction("Chosen device (not connected)", group, checkable=True)
+            missing.setChecked(True)
+            missing.setEnabled(False)
+            menu.addAction(missing)
 
     def _fill_spotify_menu(self) -> None:
         m = self.spotify_menu

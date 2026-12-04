@@ -59,20 +59,31 @@ BREEZE_DARK = {
 # --- demo data ----------------------------------------------------------------
 
 
-def demo_artwork(size: int = 500) -> QPixmap:
+PALETTES = [
+    ("#1b3a4b", "#f2a541", "#f25c54", "#f7b267", "#4f9d69"),
+    ("#2d1e2f", "#5c80bc", "#e8c547", "#cdd1c4", "#30323d"),
+    ("#0b3954", "#bfd7ea", "#ff6663", "#e0ff4f", "#fefffe"),
+    ("#3d2c2e", "#d1b490", "#7d9d9c", "#e4dfda", "#4b4237"),
+]
+
+
+def demo_artwork(size: int = 500, seed: int = 0) -> QPixmap:
     """Original abstract cover art: overlapping soft circles on a gradient."""
+    rng = np.random.default_rng(seed)
+    c0, c1, *dots = PALETTES[seed % len(PALETTES)] if seed else PALETTES[0]
     pixmap = QPixmap(size, size)
     p = QPainter(pixmap)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     bg = QLinearGradient(0, 0, size, size)
-    bg.setColorAt(0, QColor("#1b3a4b"))
-    bg.setColorAt(1, QColor("#f2a541"))
+    bg.setColorAt(0, QColor(c0))
+    bg.setColorAt(1, QColor(c1))
     p.fillRect(pixmap.rect(), bg)
-    for x, y, r, color in (
-        (0.30, 0.35, 0.28, "#f25c54"),
-        (0.65, 0.55, 0.33, "#f7b267"),
-        (0.45, 0.75, 0.18, "#4f9d69"),
-    ):
+    spots = [(0.30, 0.35, 0.28), (0.65, 0.55, 0.33), (0.45, 0.75, 0.18)]
+    if seed:
+        spots = [
+            (rng.uniform(0.2, 0.8), rng.uniform(0.2, 0.8), rng.uniform(0.15, 0.35)) for _ in spots
+        ]
+    for (x, y, r), color in zip(spots, dots, strict=True):
         glow = QRadialGradient(QPointF(x * size, y * size), r * size)
         c = QColor(color)
         glow.setColorAt(0, c)
@@ -109,13 +120,49 @@ DEMO_SHOWS = [
         ]
     )
 ]
+DEMO_SONGS = [  # (minutes into the show, title, artist)
+    (2, "Morning Static", "Paper Lighthouse"),
+    (6, "Ferry Schedule", "The Tidal Clerks"),
+    (11, "Slow Ascent", "Marlow & Finch"),
+    (15, None, None),  # air break
+    (19, "Copper Weather", "Gentle Machinery"),
+    (23, "Northbound", "Ada Vane"),
+    (27, "Small Hours", "Kettle Choir"),
+    (32, "Signal Fires", "The Quiet Rooms"),
+    (36, None, None),
+    (40, "Lanterns Over the Sound", "The Example Ensemble"),
+    (45, "Lowland Rain", "Fennimore"),
+    (49, "Second Guess", "Oak & Wire"),
+]
+for minute in range(53, 180, 4):
+    DEMO_SONGS.append(
+        (minute, None, None) if minute % 5 == 0 else (minute, "Demo Song", "Demo Artist")
+    )
+
+
+def demo_plays(show: Show) -> list[Track]:
+    return [
+        Track(
+            play_id=100 + i,
+            title=title or "Air break",
+            artist=artist or "",
+            airbreak=title is None,
+            airdate=show.start + timedelta(minutes=minute),
+            show_id=show.show_id,
+        )
+        for i, (minute, title, artist) in enumerate(DEMO_SONGS)
+    ]
+
+
+DEMO_PLAYS = demo_plays(DEMO_SHOWS[2])
 DEMO_TRACK = Track(
-    play_id=1,
+    play_id=109,
     title="Lanterns Over the Sound",
     artist="The Example Ensemble",
     album="Placeholder Skies",
     release_year="2026",
     show_id=DEMO_SHOWS[2].show_id,
+    airdate=DEMO_SHOWS[2].start + timedelta(minutes=40),
 )
 
 
@@ -134,11 +181,38 @@ class DemoNowPlaying(QObject):
 
     changed = Signal()
     track_changed = Signal(object)
+    recent_changed = Signal()
 
     def __init__(self) -> None:
         super().__init__()
         self.track, self.show = DEMO_TRACK, DEMO_SHOWS[2]
         self.artwork, self.artwork_path, self.active = demo_artwork(), None, True
+        heard = [t for t in DEMO_PLAYS if not t.airbreak and t.airdate < DEMO_TRACK.airdate]
+        self.recent = [DEMO_TRACK, *reversed(heard)]
+
+    def load_thumbnail(self, track, done) -> None:
+        done(demo_artwork(80, seed=track.play_id))
+
+
+class DemoShowPlaylist(QObject):
+    """Stands in for kexp.showplaylist.ShowPlaylist."""
+
+    changed = Signal()
+
+    def __init__(self, archived: bool) -> None:
+        super().__init__()
+        show = DEMO_SHOWS[2]
+        self.active = archived
+        self.show = show if archived else None
+        self.start = show.start if archived else None
+        self.end = show.start + timedelta(hours=3) if archived else None
+        self.tracks = DEMO_PLAYS if archived else []
+
+    def previous_song(self) -> None: ...
+
+    def next_song(self) -> None: ...
+
+    def skip(self, delta) -> None: ...
 
 
 class DemoSpotify(QObject):
@@ -163,7 +237,8 @@ def pretend_playing(player: Player, show: Show | None = None) -> None:
     player._wanted = True
     if show is not None:
         player._show = show
-        player._started_at = show.start + timedelta(minutes=42)
+        player._resume_at = show.start + timedelta(minutes=42)
+        player.airtime = lambda: player._resume_at
     player._set_status(Status.PLAYING)
     player.source_changed.emit()
 
@@ -182,7 +257,15 @@ def window_shots() -> None:
 
     player = Player("high", 60)
     pretend_playing(player)
-    window = NowPlayingWindow(player, nowplaying, archive, DemoSpotify(), on_favorite=lambda: None)
+    window = NowPlayingWindow(
+        player,
+        nowplaying,
+        archive,
+        DemoSpotify(),
+        DemoShowPlaylist(archived=False),
+        on_favorite=lambda: None,
+        on_save_track=lambda _t: None,
+    )
     window._refresh_track()
     window.resize(560, window.sizeHint().height())
     window.show()
@@ -196,7 +279,13 @@ def window_shots() -> None:
     archived = Player("high", 60)
     pretend_playing(archived, DEMO_SHOWS[2])
     window2 = NowPlayingWindow(
-        archived, nowplaying, archive, DemoSpotify(), on_favorite=lambda: None
+        archived,
+        nowplaying,
+        archive,
+        DemoSpotify(),
+        DemoShowPlaylist(archived=True),
+        on_favorite=lambda: None,
+        on_save_track=lambda _t: None,
     )
     window2._refresh_track()
     window2.resize(560, window2.sizeHint().height())
