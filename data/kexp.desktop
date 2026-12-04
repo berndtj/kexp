@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=KEXP
+Comment=KEXP system tray application
+Exec=kexp
+Icon=kexp
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+# Copy to ~/.config/autostart/ to launch at login.
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,56 @@
+# Maintainer: KEXP developers
+#
+# Builds a pacman package from this source tree (not from a release tarball).
+# Usage, from this directory:   makepkg -si
+# Or from the repo root:        ./packaging/arch/build.sh
+
+pkgname=kexp
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="KEXP 90.3 FM radio player for the system tray"
+arch=('any')
+url="https://www.kexp.org"
+license=('LicenseRef-unknown')
+depends=('python' 'pyside6' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' 'qt6-svg'
+         'hicolor-icon-theme' 'libnotify' 'python-numpy')
+optdepends=('plasma-integration: follow the Plasma colour scheme, fonts and icons')
+makedepends=('python-build' 'python-installer' 'python-hatchling')
+checkdepends=('python-pytest')
+source=()
+
+_srcroot="$(realpath "$startdir/../..")"
+
+# Take the version from the package itself so it never drifts from pyproject.
+pkgver() {
+  sed -n 's/^__version__ = "\(.*\)"/\1/p' "$_srcroot/src/kexp/__init__.py"
+}
+
+prepare() {
+  # Copy the working tree into $srcdir so builds never write into the repo.
+  mkdir -p "$srcdir/$pkgname"
+  cp -r "$_srcroot"/{pyproject.toml,README.md,src,data,tests} "$srcdir/$pkgname/"
+  find "$srcdir/$pkgname" -name __pycache__ -prune -exec rm -rf {} +
+}
+
+build() {
+  cd "$srcdir/$pkgname"
+  python -m build --wheel --no-isolation
+}
+
+check() {
+  cd "$srcdir/$pkgname"
+  python -m pytest -q
+}
+
+package() {
+  cd "$srcdir/$pkgname"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+
+  install -Dm644 data/kexp.desktop \
+    "$pkgdir/usr/share/applications/kexp.desktop"
+  install -Dm644 src/kexp/resources/icons/kexp.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/kexp.svg"
+  # Symbolic tray icon, looked up by name so Plasma recolours it per panel.
+  install -Dm644 src/kexp/resources/icons/kexp-tray.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/status/kexp-tray.svg"
+}

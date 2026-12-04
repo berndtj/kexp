@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Application icon: the tray's four-bar logo on a dark rounded tile. -->
+  <rect width="64" height="64" rx="12" fill="#2b2b2b"/>
+  <g fill="#f5f5f5" transform="translate(10 10)">
+    <path d="M0 7h4v13H0zM6 12h4v8H6zM12 2h4v18h-4zM18 6h4v14h-4z" transform="scale(2)"/>
+  </g>
+</svg>

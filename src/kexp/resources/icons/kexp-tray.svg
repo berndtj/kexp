@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="22" height="22">
+  <!-- Symbolic tray icon: four bars (heights 13, 8, 18, 14). Plasma swaps the
+       colour below for the panel's text colour. Keep in step with icons.py. -->
+  <style type="text/css" id="current-color-scheme">.ColorScheme-Text { color:#232629; }</style>
+  <path class="ColorScheme-Text" style="fill:currentColor"
+        d="M0 7h4v13H0zM6 12h4v8H6zM12 2h4v18h-4zM18 6h4v14h-4z"/>
+</svg>
