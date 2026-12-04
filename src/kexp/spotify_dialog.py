@@ -35,7 +35,8 @@ for example “KEXP tray”.</li>
 <p>Spotify requires the app's owner to have <b>Premium</b>. To let other
 accounts connect, add them under <b>User Management</b> (up to five).</p>
 <p>KEXP asks only for permission to create playlists and add songs to them,
-and to read your playlists so a song is never added twice. Songs you save go
+to read your playlists so a song is never added twice, and to read your
+account's country so it finds versions of songs available to you. Songs you save go
 into a private playlist called <b>{PLAYLIST_NAME}</b>, created the first time
 you save one.</p>
 """
@@ -82,11 +83,14 @@ class SpotifyDialog(QDialog):
 
         self.status = QLabel()
         self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.status.setForegroundRole(QPalette.ColorRole.PlaceholderText)
         if spotify.needs_reconnect:
             self.status.setText(
-                "KEXP now signs in with your app's Client ID and Client Secret, and "
-                "checks it has playlist access. Please connect again."
+                "Your Spotify sign-in is missing a permission KEXP needs (KEXP now also "
+                "reads your account's country, to find songs available to you). "
+                "Please connect again."
             )
 
         # Fallback when the browser can't reach KEXP after approving access
@@ -145,7 +149,7 @@ class SpotifyDialog(QDialog):
         self.connect_button.setEnabled(valid)
 
     def _connect(self) -> None:
-        self.status.setText("Waiting for you to approve access in the browser…")
+        self._show_status("Waiting for you to approve access in the browser…")
         self.connect_button.setEnabled(False)
         self.pasted.clear()
         self.spotify.sign_in(self.client_id.text(), self.client_secret.text())
@@ -158,7 +162,15 @@ class SpotifyDialog(QDialog):
         if not self.finish_button.isEnabled():
             return
         ok, message = self.spotify.complete_sign_in(self.pasted.text())
-        self.status.setText("Finishing sign-in…" if ok else message)
+        self._show_status("Finishing sign-in…" if ok else message, error=not ok)
+
+    def _show_status(self, text: str, error: bool = False) -> None:
+        """Progress in the secondary colour; errors in full text colour, selectable
+        so the details can be copied."""
+        role = QPalette.ColorRole.WindowText if error else QPalette.ColorRole.PlaceholderText
+        self.status.setForegroundRole(role)
+        self.status.setText(text)
+        self.adjustSize()
 
     def _on_login(self, ok: bool, message: str) -> None:
         if not self.isVisible():
@@ -167,6 +179,6 @@ class SpotifyDialog(QDialog):
             self.paste_box.hide()
             self.accept()
         else:
-            self.status.setText(message)
+            self._show_status(message, error=True)
             self.paste_box.setVisible(self.spotify.signing_in)
             self._validate()

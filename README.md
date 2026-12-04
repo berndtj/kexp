@@ -224,13 +224,16 @@ The dialog walks you through these steps:
 Spotify requires the owner of that app to have **Premium**. Other people can
 use your app if you add them under **User Management** (up to five accounts).
 The app asks only for permission to create playlists and add songs to them
-(`playlist-modify-private`, `playlist-modify-public`), and to read your
-playlists so a song is never added twice (`playlist-read-private`). If
+(`playlist-modify-private`, `playlist-modify-public`), to read your
+playlists so a song is never added twice (`playlist-read-private`), and to
+read your account's country so searches find versions available to you
+(`user-read-private`). If
 Spotify grants less than that, the sign-in is refused with a message saying
 what's missing.
 
-If you connected with an earlier version of KEXP, the Spotify menu says
-**Sign-in needs renewing**: choose **Reconnect…** and add the Client Secret.
+If you connected with an earlier version of KEXP, or Spotify reports a
+missing permission, the Spotify menu says **Sign-in needs renewing**: choose
+**Reconnect…** (add the Client Secret if asked) and approve again.
 
 **Finding the song.** KEXP's playlist sometimes logs titles differently from
 Spotify (*(edit)*, *feat.*, *Live on KEXP*, accents). The app tidies these up,
@@ -306,7 +309,7 @@ kexp -v         log details to the terminal (for troubleshooting)
   towards −16 dBFS, within −6 to +9 dB.
 - **Media controls:** an MPRIS2 service on the session bus
   (`org.mpris.MediaPlayer2.kexp`).
-- **Spotify:** sign-in uses Spotify's Authorization Code flow. The browser
+- **Spotify:** sign-in uses Spotify's Authorization Code flow, with PKCE. The browser
   returns to a one-time listener on 127.0.0.1, with a random `state` value
   that must match. The app then exchanges the code for tokens, authenticating
   with your Spotify app's Client ID and Secret, and renews the token the same

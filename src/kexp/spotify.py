@@ -1,6 +1,7 @@
 """Spotify: save songs to a "KEXP Favorites" playlist.
 
-Sign-in uses Spotify's Authorization Code flow. Each user registers their own
+Sign-in uses Spotify's Authorization Code flow, with PKCE as OAuth 2.1
+recommends (Spotify returned server_error to sign-ins without it). Each user registers their own
 Spotify app (Spotify's development mode requires it) and pastes its Client ID
 and Client Secret into the app. The browser returns to a one-shot listener on
 http://127.0.0.1:<random port>/callback, with a random `state` that must match;
@@ -16,6 +17,7 @@ only by the user.
 """
 
 import base64
+import hashlib
 import html
 import json
 import logging
@@ -39,6 +41,13 @@ from PySide6.QtNetwork import (
 )
 
 from kexp.config import config_dir
+from kexp.spotify_errors import (
+    api_error,
+    authorize_error,
+    is_scope_error,
+    profile_error,
+    token_error,
+)
 from kexp.spotify_match import best_match, search_queries, track_key
 from kexp.tracks import Track
 
@@ -48,7 +57,12 @@ AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
 # Create and update playlists (private or public), and read them back.
-SCOPES = ("playlist-modify-private", "playlist-modify-public", "playlist-read-private")
+SCOPES = (
+    "playlist-modify-private",
+    "playlist-modify-public",
+    "playlist-read-private",
+    "user-read-private",  # the account's country, for search with market=from_token
+)
 REDIRECT_TO_REGISTER = "http://127.0.0.1/callback"  # Spotify adds the port at sign-in
 PLAYLIST_NAME = "KEXP Favorites"
 PLAYLIST_DESCRIPTION = "Songs saved while listening to KEXP 90.3 FM."
@@ -90,6 +104,13 @@ class _Store:
         tmp.replace(self.path)
 
 
+def pkce_pair() -> tuple[str, str]:
+    """(code_verifier, S256 code_challenge) for one sign-in."""
+    verifier = secrets.token_urlsafe(64)[:128]
+    digest = hashlib.sha256(verifier.encode()).digest()
+    return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
 def basic_auth(client_id: str, client_secret: str) -> bytes:
     """The Authorization header value for Spotify's token endpoint."""
     pair = f"{client_id}:{client_secret}".encode()
@@ -102,7 +123,7 @@ def has_scopes(granted: str | None) -> bool:
 
 _DONE_PAGE = """<!doctype html><meta charset="utf-8"><title>KEXP</title>
 <style>body{{font:16px system-ui;margin:4em auto;max-width:32em;color:CanvasText;
-background:Canvas}}</style><h1>{heading}</h1><p>{text}</p>"""
+background:Canvas}}p{{white-space:pre-line}}</style><h1>{heading}</h1><p>{text}</p>"""
 
 
 class Spotify(QObject):
@@ -118,6 +139,8 @@ class Spotify(QObject):
         self._login: dict | None = None
         self._token_waiters: list[Callable[[str | None], None]] = []
         self._playlist_uris: set[str] | None = None  # loaded once per session
+        self._network_error = ""  # Qt's text for the last request that got no reply
+        self._last_api_error = ""  # explanation of the last failed Web API call
 
     # --- state ------------------------------------------------------------
 
@@ -167,12 +190,14 @@ class Spotify(QObject):
             return
         redirect = f"http://127.0.0.1:{server.serverPort()}/callback"
         state = secrets.token_urlsafe(16)
+        verifier, challenge = pkce_pair()
         timer = QTimer(self, singleShot=True)
         timer.timeout.connect(lambda: self._finish_login(False, "Sign-in timed out."))
         timer.start(LOGIN_TIMEOUT_MS)
         self._login = {
             "server": server, "state": state, "redirect": redirect,
             "client_id": client_id, "client_secret": client_secret, "timer": timer,
+            "verifier": verifier,
         }  # fmt: skip
         server.newConnection.connect(self._on_connection)
         self._store.update(client_id=client_id, client_secret=client_secret)
@@ -182,7 +207,8 @@ class Spotify(QObject):
             "redirect_uri": redirect,
             "scope": " ".join(SCOPES),
             "state": state,
-            "show_dialog": "true",  # always show what is being granted
+            "code_challenge_method": "S256",
+            "code_challenge": challenge,
         })  # fmt: skip
         log.info("spotify sign-in: waiting for the browser at %s", redirect)
         QDesktopServices.openUrl(QUrl(f"{AUTHORIZE_URL}?{query}"))
@@ -253,9 +279,9 @@ class Spotify(QObject):
                 return False, "This answer is from an older sign-in. Choose Connect again."
             return False, "That address doesn't contain Spotify's answer."
         if "code" not in params:
-            reason = params.get("error", "cancelled")
-            self._finish_login(False, f"Spotify sign-in failed: {reason}.")
-            return False, f"Spotify said: {reason}. You can close this tab."
+            message = authorize_error(params)
+            self._finish_login(False, message)
+            return False, message
         login["exchanging"] = True
         self._exchange_code(params["code"])
         return True, "You can close this tab and return to KEXP."
@@ -266,22 +292,24 @@ class Spotify(QObject):
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": login["redirect"],
+            "code_verifier": login["verifier"],
         }
         auth = basic_auth(login["client_id"], login["client_secret"])
         self._post_form(TOKEN_URL, form, self._on_tokens_for_login, auth)
 
     def _on_tokens_for_login(self, status: int, data, _retry_after: int = 0) -> None:
         if status != 200 or not isinstance(data, dict) or "access_token" not in data:
-            error = data.get("error") if isinstance(data, dict) else None
-            message = data.get("error_description") if isinstance(data, dict) else None
-            if error == "invalid_client":
-                message = "check the Client ID and Client Secret"
-            self._finish_login(False, f"Spotify refused the sign-in ({message or status}).")
+            self._finish_login(False, token_error(status, data, self._network_error))
             return
         if not has_scopes(data.get("scope")):
             missing = sorted(set(SCOPES) - set((data.get("scope") or "").split()))
             self._finish_login(
-                False, f"Spotify did not grant playlist access ({', '.join(missing)})."
+                False,
+                "Spotify did not grant the playlist permissions KEXP needs.\n"
+                f"Missing: {', '.join(missing)}\n"
+                f"Granted: {data.get('scope') or '(none)'}\n"
+                "Things to check:\n• approve all permissions on Spotify's page\n"
+                "• make sure the app has Web API ticked in the Developer Dashboard",
             )
             return
         self._store_tokens(data)
@@ -289,15 +317,22 @@ class Spotify(QObject):
 
     def _on_me(self, status: int, data) -> None:
         if status != 200 or not isinstance(data, dict):
-            hint = " Is your account on the app's user list?" if status == 403 else ""
-            self._finish_login(False, f"Could not read your Spotify profile ({status}).{hint}")
+            self._finish_login(False, profile_error(status, data, self._network_error))
             return
         self._store.update(user_id=data.get("id"), display_name=data.get("display_name") or "")
         self._finish_login(True, f"Connected as {self.display_name}.")
 
     def _finish_login(self, ok: bool, message: str) -> None:
-        if self._login is None:
+        login = self._login
+        if login is None:
             return
+        if not ok:
+            client = login["client_id"]
+            message += (
+                f"\nDetails: redirect URI {login['redirect']} · "
+                f"Client ID {client[:6]}…{client[-4:]}"
+            )
+            log.warning("spotify sign-in failed:\n%s", message)
         if not ok and not self.connected:
             self._store.data.pop("access_token", None)
         self._cancel_login()
@@ -397,13 +432,21 @@ class Spotify(QObject):
                     lambda: self._api(method, path, callback, params, body, attempt + 1),
                 )
             else:
+                if status >= 400 or status == 0:
+                    self._last_api_error = api_error(status, data, self._network_error)
+                    log.warning("spotify %s %s failed: %s", method, path, self._last_api_error)
+                if is_scope_error(status, data):
+                    # The sign-in lacks a permission: ask for a reconnect.
+                    self._store.data.pop("scope", None)
+                    self._store.save()
+                    self.state_changed.emit()
                 callback(status, data)
 
         self._with_token(send)
 
-    @staticmethod
-    def _done(reply: QNetworkReply, callback) -> None:
+    def _done(self, reply: QNetworkReply, callback) -> None:
         status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute) or 0
+        self._network_error = reply.errorString() if status == 0 else ""
         raw = bytes(reply.readAll().data())
         retry_after = int(bytes(reply.rawHeader("Retry-After").data()) or 0)
         reply.deleteLater()
@@ -413,7 +456,8 @@ class Spotify(QObject):
             data = None
         if status >= 400 or status == 0:
             error = data.get("error") if isinstance(data, dict) else ""
-            log.warning("spotify %s -> %s %s", reply.url().path(), status, error)
+            detail = error or (reply.errorString() if status == 0 else "")
+            log.warning("spotify %s -> %s %s", reply.url().path(), status, detail)
         callback(status, data, retry_after)
 
     # --- saving -----------------------------------------------------------
@@ -440,7 +484,7 @@ class Spotify(QObject):
 
         def on_results(status: int, data) -> None:
             if status != 200:
-                done(SaveResult(False, "Spotify search failed", f"{label} (error {status})"))
+                done(SaveResult(False, "Spotify search failed", f"{label}\n{self._last_api_error}"))
                 return
             items = ((data or {}).get("tracks") or {}).get("items") or []
             match = best_match(track, items)
@@ -454,7 +498,11 @@ class Spotify(QObject):
     def _add(self, track: Track, match: dict, done, label: str, retried: bool) -> None:
         def with_playlist(playlist_id: str | None) -> None:
             if not playlist_id:
-                done(SaveResult(False, f"Could not open {PLAYLIST_NAME}", label))
+                done(
+                    SaveResult(
+                        False, f"Could not open {PLAYLIST_NAME}", f"{label}\n{self._last_api_error}"
+                    )
+                )
                 return
             self._load_playlist_uris(playlist_id, lambda uris: with_contents(playlist_id, uris))
 
@@ -476,7 +524,9 @@ class Spotify(QObject):
             if status not in (200, 201):
                 done(
                     SaveResult(
-                        False, f"Could not save to {PLAYLIST_NAME}", f"{label} (error {status})"
+                        False,
+                        f"Could not save to {PLAYLIST_NAME}",
+                        f"{label}\n{self._last_api_error}",
                     )
                 )
                 return

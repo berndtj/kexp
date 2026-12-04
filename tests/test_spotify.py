@@ -2,6 +2,7 @@
 Spotify accounts service and Web API on 127.0.0.1."""
 
 import base64
+import hashlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,6 +78,10 @@ class FakeSpotify(BaseHTTPRequestHandler):
         if url.path == "/v1/playlists/pl1/items":
             return self._reply(200, {"items": [], "next": None})
         if url.path == "/v1/search":
+            if st.get("search_scope_error"):
+                return self._reply(
+                    403, {"error": {"status": 403, "message": "Insufficient client scope"}}
+                )
             item = {
                 "uri": "spotify:track:xyz",
                 "name": "The Emerald Courtyard",
@@ -143,14 +148,20 @@ def test_authorization_code_flow_with_client_secret(fake):
         "playlist-modify-private",
         "playlist-modify-public",
         "playlist-read-private",
+        "user-read-private",
     }
-    assert "code_challenge" not in query  # plain Authorization Code, not PKCE
+    assert query["code_challenge_method"] == ["S256"]
+    assert "show_dialog" not in query
 
     (exchange,) = FakeSpotify.state["token_requests"]
     assert exchange["form"]["grant_type"] == "authorization_code"
     assert exchange["form"]["code"] == "the-code"
     assert exchange["form"]["redirect_uri"] == query["redirect_uri"][0]
-    assert "code_verifier" not in exchange["form"] and "client_secret" not in exchange["form"]
+    assert "client_secret" not in exchange["form"]  # sent as HTTP Basic instead
+    # PKCE: the verifier must hash to the challenge sent to the browser.
+    digest = hashlib.sha256(exchange["form"]["code_verifier"].encode()).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    assert query["code_challenge"] == [challenge]
     assert exchange["auth"].startswith("Basic ")
 
 
@@ -232,3 +243,19 @@ def test_finish_by_pasting_the_address(fake, monkeypatch):
     assert ok, message
     assert spotify.connected
     assert len(FakeSpotify.state["token_requests"]) == 1
+
+
+def test_scope_error_asks_for_reconnect(fake):
+    spotify = spotify_module.Spotify()
+    assert sign_in(spotify)[0]
+    FakeSpotify.state["search_scope_error"] = True
+    results = []
+    track = Track(1, "The Emerald Courtyard", "Menahan Street Band", "Illusions")
+    spotify.save(
+        track, lambda result: (results.append(result), spotify.login_finished.emit(True, ""))
+    )
+    wait(spotify.login_finished)
+    assert not results[0].ok
+    assert "Insufficient client scope" in results[0].detail
+    assert "Reconnect" in results[0].detail
+    assert not spotify.connected and spotify.needs_reconnect
