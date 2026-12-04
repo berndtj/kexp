@@ -2,7 +2,7 @@
 
 import hashlib
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import PurePosixPath
 from urllib.parse import urlparse
 
@@ -86,14 +86,21 @@ def parse_shows(results: list[dict]) -> list[Show]:
     return sorted((s for s in shows if s.start), key=lambda s: s.start, reverse=True)
 
 
-def group_by_day(shows: list[Show]) -> list[tuple[date, list[Show]]]:
-    """Group by local calendar day: newest day first, shows in airing order."""
-    days: dict[date, list[Show]] = {}
+def _sort_name(name: str) -> str:
+    """'The Morning Show' sorts under M, as in music libraries."""
+    folded = name.casefold()
+    return folded.removeprefix("the ")
+
+
+def group_by_program(shows: list[Show]) -> list[tuple[str, list[Show]]]:
+    """Group airings by show name: names A-Z (ignoring a leading "The"), each
+    show's airings newest first."""
+    programs: dict[str, list[Show]] = {}
     for show in shows:
-        days.setdefault(show.start.astimezone().date(), []).append(show)
+        programs.setdefault(show.name, []).append(show)
     return [
-        (day, sorted(day_shows, key=lambda s: s.start))
-        for day, day_shows in sorted(days.items(), reverse=True)
+        (name, sorted(airings, key=lambda s: s.start, reverse=True))
+        for name, airings in sorted(programs.items(), key=lambda kv: _sort_name(kv[0]))
     ]
 
 

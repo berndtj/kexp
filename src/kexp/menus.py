@@ -7,7 +7,7 @@ from PySide6.QtCore import QDate, QLocale, QTime
 from PySide6.QtWidgets import QMenu
 
 from kexp.player import Player
-from kexp.tracks import Show, group_by_day
+from kexp.tracks import Show, group_by_program
 
 MENU_TEXT_MAX = 60
 
@@ -56,13 +56,17 @@ def source_text(player: Player) -> str:
 def populate_archive_menu(
     menu: QMenu, shows: list[Show], on_select: Callable[[Show], None]
 ) -> None:
-    """Days (newest first) as submenus, each listing that day's shows."""
+    """Shows (A-Z) as submenus, each listing its airings, newest first."""
     menu.clear()
     if not shows:
         menu.addAction("Loading shows…").setEnabled(False)
         return
-    for day, day_shows in group_by_day(shows):
-        submenu = menu.addMenu(day_text(day))
-        for show in day_shows:
-            action = submenu.addAction(menu_text(f"{time_text(show.start)}  {show.label}"))
+    today = date.today()
+    for name, airings in group_by_program(shows):
+        submenu = menu.addMenu(menu_text(name))
+        for show in airings:
+            local = show.start.astimezone()
+            when = f"{day_text(local.date(), today)}, {time_text(local)}"
+            hosts = " & ".join(show.hosts)
+            action = submenu.addAction(menu_text(f"{when}  ·  {hosts}" if hosts else when))
             action.triggered.connect(lambda _=False, s=show: on_select(s))

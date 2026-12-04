@@ -13,6 +13,7 @@ from kexp.config import Config
 from kexp.icons import app_icon
 from kexp.nowplaying import NowPlaying
 from kexp.player import Player
+from kexp.spotify import Spotify
 from kexp.tray import TrayIcon
 from kexp.visualizer import Visualizer
 from kexp.window import NowPlayingWindow
@@ -39,9 +40,10 @@ def run(argv: list[str], play: bool = False, show_window: bool = False) -> int:
     player = Player(config.quality, config.volume, config.muted, resolver=archive.resolve)
     nowplaying = NowPlaying(api, clock=player.airtime)
     player.source_changed.connect(nowplaying.reset)
-    window = NowPlayingWindow(player, nowplaying, archive)
+    spotify = Spotify()
     visualizer = Visualizer(player, enabled=config.animate_icon)
-    tray = TrayIcon(config, player, nowplaying, visualizer, archive)
+    tray = TrayIcon(config, player, nowplaying, visualizer, archive, spotify)
+    window = NowPlayingWindow(player, nowplaying, archive, spotify, on_favorite=tray.save_current)
     tray.open_window.connect(window.present)
 
     player.volume_changed.connect(lambda v: config.update(volume=v))

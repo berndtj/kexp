@@ -14,7 +14,15 @@ from importlib import resources
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QGuiApplication,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPixmap,
+)
 from PySide6.QtWidgets import QApplication, QStyle
 
 ICON_DIR = resources.files("kexp") / "resources" / "icons"
@@ -50,6 +58,33 @@ def volume_icon(volume: int, muted: bool) -> QIcon:
         return themed("audio-volume-muted", SP.SP_MediaVolumeMuted)
     level = "high" if volume > 66 else "medium" if volume > 33 else "low"
     return themed(f"audio-volume-{level}", SP.SP_MediaVolume)
+
+
+def favorite_icon(saved: bool) -> QIcon:
+    """Outline heart from the icon theme; filled heart in the accent colour."""
+    if not saved:
+        icon = themed("love")
+        return icon if not icon.isNull() else themed("non-starred")
+    color = QGuiApplication.palette().color(QPalette.ColorRole.Highlight)
+    icon = QIcon()
+    for size in (16, 22, 24, 32, 48):
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        s = size / 24  # heart drawn on a 24 px grid
+        path = QPainterPath()
+        path.moveTo(12 * s, 20.5 * s)
+        path.cubicTo(5 * s, 15.5 * s, 2 * s, 12 * s, 2 * s, 8.25 * s)
+        path.cubicTo(2 * s, 5.4 * s, 4.3 * s, 3.5 * s, 6.9 * s, 3.5 * s)
+        path.cubicTo(9.1 * s, 3.5 * s, 10.9 * s, 4.7 * s, 12 * s, 6.5 * s)
+        path.cubicTo(13.1 * s, 4.7 * s, 14.9 * s, 3.5 * s, 17.1 * s, 3.5 * s)
+        path.cubicTo(19.7 * s, 3.5 * s, 22 * s, 5.4 * s, 22 * s, 8.25 * s)
+        path.cubicTo(22 * s, 12 * s, 19 * s, 15.5 * s, 12 * s, 20.5 * s)
+        painter.fillPath(path, color)
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon
 
 
 def play_icon(playing: bool) -> QIcon:

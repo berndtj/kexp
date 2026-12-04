@@ -22,10 +22,11 @@ from PySide6.QtWidgets import (
 
 from kexp import APP_NAME
 from kexp.archive import Archive
-from kexp.icons import app_icon, play_icon, themed, volume_icon
+from kexp.icons import app_icon, favorite_icon, play_icon, themed, volume_icon
 from kexp.menus import populate_archive_menu, source_text
 from kexp.nowplaying import NowPlaying
 from kexp.player import STREAMS, Player
+from kexp.spotify import PLAYLIST_NAME, Spotify
 
 ART_SIZE = 160
 ART_RADIUS = 6
@@ -91,11 +92,19 @@ def _label(scale: float = 1.0, bold: bool = False, secondary: bool = False) -> Q
 class NowPlayingWindow(QWidget):
     visibility_changed = Signal(bool)
 
-    def __init__(self, player: Player, nowplaying: NowPlaying, archive: Archive) -> None:
+    def __init__(
+        self,
+        player: Player,
+        nowplaying: NowPlaying,
+        archive: Archive,
+        spotify: Spotify,
+        on_favorite,
+    ) -> None:
         super().__init__()
         self.player = player
         self.nowplaying = nowplaying
         self.archive = archive
+        self.spotify = spotify
         self.setWindowTitle(f"{APP_NAME}: Now Playing")
         self.setWindowIcon(app_icon())
         self.setMinimumWidth(500)
@@ -125,6 +134,8 @@ class NowPlayingWindow(QWidget):
         self.volume.setRange(0, 100)
         self.volume.setToolTip("Volume")
         self.volume.valueChanged.connect(player.set_volume)
+        self.favorite_button = QToolButton(autoRaise=True)
+        self.favorite_button.clicked.connect(on_favorite)
         self.status = _label(0.9, secondary=True)
         self.status.setWordWrap(False)
 
@@ -145,6 +156,7 @@ class NowPlayingWindow(QWidget):
 
         controls = QHBoxLayout()
         controls.addWidget(self.play_button)
+        controls.addWidget(self.favorite_button)
         controls.addWidget(self.mute_button)
         controls.addWidget(self.volume, 1)
 
@@ -165,6 +177,7 @@ class NowPlayingWindow(QWidget):
 
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, player.toggle)
         QShortcut(QKeySequence(Qt.Key.Key_M), self, self.mute_button.toggle)
+        QShortcut(QKeySequence(Qt.Key.Key_F), self, self.favorite_button.click)
         QShortcut(QKeySequence(QKeySequence.StandardKey.Close), self, self.close)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.close)
         QShortcut(QKeySequence(QKeySequence.StandardKey.Quit), self, QApplication.quit)
@@ -178,6 +191,7 @@ class NowPlayingWindow(QWidget):
         ):
             signal.connect(self._refresh_controls)
         nowplaying.changed.connect(self._refresh_track)
+        spotify.state_changed.connect(self._refresh_track)
         archive.shows_changed.connect(self._fill_archive_menu)
         self._fill_archive_menu()
         self._refresh_controls()
@@ -202,6 +216,18 @@ class NowPlayingWindow(QWidget):
         for label in (self.artist, self.album, self.show_name):
             label.setVisible(bool(label.text()))
         self.art.set_pixmap(self.nowplaying.artwork)
+
+        song = track is not None and not track.airbreak
+        saved = song and self.spotify.is_saved(track)
+        self.favorite_button.setVisible(song)
+        self.favorite_button.setEnabled(not saved)
+        self.favorite_button.setIcon(favorite_icon(saved))
+        if saved:
+            self.favorite_button.setToolTip(f"Saved in {PLAYLIST_NAME}")
+        elif self.spotify.connected:
+            self.favorite_button.setToolTip(f"Save to {PLAYLIST_NAME} on Spotify (F)")
+        else:
+            self.favorite_button.setToolTip("Connect Spotify to save songs (F)")
 
     def _refresh_controls(self, *_args) -> None:
         p = self.player

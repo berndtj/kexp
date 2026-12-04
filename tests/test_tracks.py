@@ -42,29 +42,28 @@ def test_artwork_filename_is_stable():
     assert artwork_filename("https://example.org/x.PNG").endswith(".png")
 
 
-def test_parse_shows_and_group_by_day():
-    from datetime import datetime, timedelta
+def test_parse_shows_and_group_by_program():
+    from datetime import timedelta
 
-    from kexp.tracks import group_by_day, parse_shows
+    from kexp.tracks import group_by_program, parse_shows
 
-    def show(i, start):
-        return {"id": i, "program_name": f"Show {i}", "start_time": start}
+    def show(i, name, start):
+        return {"id": i, "program_name": name, "start_time": start}
 
     shows = parse_shows([
-        show(1, "2026-12-03T07:03:08-08:00"),
-        show(2, "2026-12-03T10:00:00-08:00"),
-        show(3, "2026-12-02T22:00:00-08:00"),
-        show(4, None),  # no start time: dropped
+        show(1, "The Morning Show", "2026-12-03T07:03:08-08:00"),
+        show(2, "the Midday Show", "2026-12-03T10:00:00-08:00"),
+        show(3, "The Morning Show", "2026-12-04T07:00:00-08:00"),
+        show(5, "Early", "2026-12-04T05:00:00-08:00"),
+        show(4, "Variety Mix", None),  # no start time: dropped
     ])
-    assert [s.show_id for s in shows] == [2, 1, 3]
+    assert [s.show_id for s in shows] == [3, 5, 2, 1]
     assert shows[0].start.utcoffset() == timedelta(hours=-8)
-    days = group_by_day(shows)
-    local = {s.show_id: s.start.astimezone().date() for s in shows}
-    assert days[0][0] == max(local.values())
-    for day, day_shows in days:
-        assert all(local[s.show_id] == day for s in day_shows)
-        assert day_shows == sorted(day_shows, key=lambda s: s.start)
-    assert isinstance(shows[0].start, datetime)
+
+    groups = group_by_program(shows)
+    # A-Z ignoring case and a leading "The": Early, (the) Midday, (The) Morning
+    assert [name for name, _ in groups] == ["Early", "the Midday Show", "The Morning Show"]
+    assert [s.show_id for s in groups[2][1]] == [3, 1]  # newest airing first
 
 
 def test_parse_streaming_url():

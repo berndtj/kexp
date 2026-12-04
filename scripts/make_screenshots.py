@@ -141,6 +141,23 @@ class DemoNowPlaying(QObject):
         self.artwork, self.artwork_path, self.active = demo_artwork(), None, True
 
 
+class DemoSpotify(QObject):
+    """Stands in for kexp.spotify.Spotify: connected, nothing saved yet."""
+
+    state_changed = Signal()
+    login_finished = Signal(bool, str)
+    connected, display_name, client_id, playlist_url = True, "Demo Listener", "", ""
+
+    def is_saved(self, track) -> bool:
+        return False
+
+    def sign_in(self, client_id: str) -> None:
+        pass
+
+    def sign_out(self) -> None:
+        pass
+
+
 def pretend_playing(player: Player, show: Show | None = None) -> None:
     """Put the player into a 'playing' state without any audio."""
     player._wanted = True
@@ -165,7 +182,7 @@ def window_shots() -> None:
 
     player = Player("high", 60)
     pretend_playing(player)
-    window = NowPlayingWindow(player, nowplaying, archive)
+    window = NowPlayingWindow(player, nowplaying, archive, DemoSpotify(), on_favorite=lambda: None)
     window._refresh_track()
     window.resize(560, window.sizeHint().height())
     window.show()
@@ -178,7 +195,9 @@ def window_shots() -> None:
     QApplication.setPalette(dark)
     archived = Player("high", 60)
     pretend_playing(archived, DEMO_SHOWS[2])
-    window2 = NowPlayingWindow(archived, nowplaying, archive)
+    window2 = NowPlayingWindow(
+        archived, nowplaying, archive, DemoSpotify(), on_favorite=lambda: None
+    )
     window2._refresh_track()
     window2.resize(560, window2.sizeHint().height())
     window2.show()
@@ -193,7 +212,9 @@ def menu_shot() -> None:
     player = Player("high", 75)
     pretend_playing(player)
     config = Config(path=Path("/dev/null"))
-    tray = TrayIcon(config, player, DemoNowPlaying(), Visualizer(player), DemoArchive())
+    tray = TrayIcon(
+        config, player, DemoNowPlaying(), Visualizer(player), DemoArchive(), DemoSpotify()
+    )
     tray._refresh()
 
     main = tray.menu.grab()

@@ -14,6 +14,7 @@ import html
 import logging
 import shutil
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, Slot
@@ -33,6 +34,8 @@ class Notifier(QObject):
         self._exe = shutil.which("notify-send")
         # tag -> (notification id, time it stops showing) while on screen
         self._showing: dict[str, tuple[int, float]] = {}
+        # tag -> notify-send process still waiting for a button press
+        self._waiting: dict[str, QProcess] = {}
         if not self._exe:
             log.info("notify-send not found; using basic tray notifications")
         # Learn when a popup goes away (timed out, dismissed). The slot takes
@@ -53,9 +56,13 @@ class Notifier(QObject):
         image: Path | None = None,
         tag: str = "status",
         timeout_ms: int = 6000,
+        actions: dict[str, str] | None = None,
+        on_action: Callable[[str], None] | None = None,
     ) -> None:
         """`title` is plain text; each of `lines` is plain text, shown in order.
-        A notification with the same `tag` replaces the previous one."""
+        A notification with the same `tag` replaces the previous one.
+        `actions` maps an action name to a button label; pressing a button
+        calls `on_action(name)`."""
         lines = [line for line in (lines or []) if line]
         if not self._exe:
             icon = QIcon(str(image)) if image else self._tray.icon()
@@ -71,6 +78,8 @@ class Notifier(QObject):
         ]
         if image:
             args.append(f"--icon={image}")
+        for name, label in (actions or {}).items():
+            args.append(f"--action={name}={label}")  # makes notify-send wait
         replace_id = self._showing_id(tag)
         if replace_id is not None:
             args.append(f"--replace-id={replace_id}")
@@ -78,9 +87,32 @@ class Notifier(QObject):
         body = "\n".join(html.escape(line, quote=False) for line in lines)
         args += ["--", title, body]
 
+        # The old popup is being replaced, so its button listener is obsolete.
+        previous = self._waiting.pop(tag, None)
+        if previous is not None:
+            previous.kill()
+
         proc = QProcess(self)
         until = time.monotonic() + timeout_ms / 1000
-        proc.finished.connect(lambda *_: self._on_finished(proc, tag, until))
+        state = {"buffer": b"", "id": None}
+        valid_actions = set(actions or {})
+
+        def on_output() -> None:
+            # First line: the notification id. Later: the pressed button's name.
+            state["buffer"] += bytes(proc.readAllStandardOutput().data())
+            *lines, state["buffer"] = state["buffer"].split(b"\n")
+            for raw in lines:
+                line = raw.decode(errors="replace").strip()
+                if state["id"] is None and line.isdigit():
+                    state["id"] = int(line)
+                    self._showing[tag] = (state["id"], until)
+                elif line in valid_actions and on_action is not None:
+                    on_action(line)
+
+        proc.readyReadStandardOutput.connect(on_output)
+        proc.finished.connect(lambda *_: self._on_finished(proc, tag))
+        if actions:
+            self._waiting[tag] = proc
         proc.start(self._exe, args)
 
     def _showing_id(self, tag: str) -> int | None:
@@ -103,11 +135,10 @@ class Notifier(QObject):
             if nid == closed_id:
                 del self._showing[tag]
 
-    def _on_finished(self, proc: QProcess, tag: str, until: float) -> None:
-        out = bytes(proc.readAllStandardOutput().data()).decode().strip()
-        if out.isdigit():
-            self._showing[tag] = (int(out), until)
-        elif proc.exitCode() != 0:
+    def _on_finished(self, proc: QProcess, tag: str) -> None:
+        if self._waiting.get(tag) is proc:
+            del self._waiting[tag]
+        if proc.exitStatus() == QProcess.ExitStatus.NormalExit and proc.exitCode() != 0:
             err = bytes(proc.readAllStandardError().data()).decode().strip()
             log.warning("notify-send failed: %s", err)
         proc.deleteLater()

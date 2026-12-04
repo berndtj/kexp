@@ -7,6 +7,7 @@ A system tray player for KEXP 90.3 FM, made for KDE Plasma and other Linux deskt
 - Plays any show from the last two weeks of KEXP's archive.
 - Shows a desktop notification with the title, artist, album and cover art
   when the song changes.
+- Saves songs you like to a **KEXP Favorites** playlist on Spotify.
 - Its tray icon is four bars that move with the music.
 - Follows your Plasma theme: colour scheme, icons, fonts, light and dark panels.
 
@@ -73,12 +74,14 @@ tray icon** in the menu.
 | Item | What it does |
 |---|---|
 | *Current song* | Opens the Now Playing window. Shows the cover art and "title — artist". |
+| Save to KEXP Favorites | Saves the current song to your Spotify playlist (see [Spotify](#spotify)). Shows a filled heart once saved. |
 | *Status line* | What is happening, and what is playing: live or an archived show. |
 | Play / Stop | Starts or stops playback. |
 | Listen live | Switches to the live broadcast. |
-| Archive | Lists shows from the last two weeks by day. Pick one to play it. |
+| Archive | Lists the last two weeks of shows by name. Pick a show, then an airing. |
 | Quality | Chooses the live stream: AAC 160 kbps or MP3 128 kbps. |
 | Volume | Mute, plus volume steps. The window has a slider. |
+| Spotify | Connect or disconnect your account, and open the KEXP Favorites playlist. |
 | Play on startup | Starts playing when the app launches. |
 | Song notifications | Shows a notification on each song change. |
 | Animate tray icon | Turns the moving bars on or off. |
@@ -87,7 +90,7 @@ tray icon** in the menu.
 
 Open it from the first menu item, or with `kexp --window`. It shows the cover
 art, title, artist, album and year, and the show and host. Below are
-play/stop, mute and a volume slider. At the bottom are the status, a **Live**
+play/stop, a heart to save the song to Spotify, mute and a volume slider. At the bottom are the status, a **Live**
 button (only while playing the archive) and an **Archive** button with the
 same show list as the tray menu.
 
@@ -97,14 +100,16 @@ same show list as the tray menu.
 |---|---|
 | Space | Play / stop |
 | M | Mute / unmute |
+| F | Save the song to KEXP Favorites |
 | Esc or Ctrl+W | Close the window (the app keeps running in the tray) |
 | Ctrl+Q | Quit |
 
 ### The archive
 
-Pick a day, then a show, from **Archive** in the tray menu or the window. The
-show plays from its start and carries on into whatever aired next, like
-listening to the radio at that time.
+Open **Archive** in the tray menu or the window, pick a show (listed A–Z,
+ignoring a leading "The"), then one of its airings, newest first (for example
+*Yesterday, 7:00 AM · Host*). The show plays from its start and carries on
+into whatever aired next, like listening to the radio at that time.
 
 - The status line shows the show and when the audio was broadcast, for
   example *Archive: The Morning Show, Thu 3 Dec, 7:42 AM*.
@@ -127,9 +132,41 @@ notification history under *KEXP*, so the history works as a list of what
 played. Air breaks don't notify. A notification also appears if the stream
 drops (the app reconnects by itself) or an archived show isn't available yet.
 
+When Spotify is connected, song notifications have a **♥ Save to Spotify**
+button.
+
 Turn song notifications off with **Song notifications** in the menu. For more
 control (sounds, history, Do Not Disturb), go to *System Settings →
 Notifications → Applications → KEXP*.
+
+### Spotify
+
+Save the song you're hearing, live or from the archive, to a private Spotify
+playlist called **KEXP Favorites**. Use the heart in the tray menu or the
+window (key **F**), or the button on the song notification. The playlist is
+created the first time you save a song. A notification confirms each save, or
+says the song is already there or wasn't found on Spotify.
+
+**One-time setup.** Spotify only lets apps like this connect through a Spotify
+app that you register yourself. Choose **Spotify → Connect…** in the tray menu.
+The dialog walks you through these steps:
+
+1. Open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
+   and choose **Create app**. Any name works.
+2. Under **Redirect URIs**, add `http://127.0.0.1/callback`, and tick
+   **Web API**.
+3. Copy the app's **Client ID** into the dialog and choose **Connect in
+   browser**. Approve access on Spotify's page, and you're done.
+
+Spotify requires the owner of that app to have **Premium**. Other people can
+use your app if you add them under **User Management** (up to five accounts).
+The app only asks for permission to read and edit your playlists.
+
+**Finding the song.** KEXP's playlist sometimes logs titles differently from
+Spotify (*(edit)*, *feat.*, *Live on KEXP*, accents). The app tidies these up,
+tries a few searches from exact to loose, and only saves a close match, so a
+wrong song is never added. Songs that aren't on Spotify are reported as not
+found.
 
 ### Command line
 
@@ -145,6 +182,7 @@ kexp -v         log details to the terminal (for troubleshooting)
 | Path | Contents |
 |---|---|
 | `~/.config/kexp/config.json` | Quality, volume, mute and the menu options. Saved automatically. |
+| `~/.config/kexp/spotify.json` | Spotify Client ID, sign-in tokens and saved songs. Readable only by you. Removed by **Disconnect** (except the Client ID). |
 | `~/.cache/kexp/artwork/` | Cover art cache (newest 200 images). Safe to delete. |
 
 ## How it fits into Plasma
@@ -168,6 +206,8 @@ kexp -v         log details to the terminal (for troubleshooting)
 | No song notifications | Check that **Song notifications** is ticked, that Do Not Disturb is off, and *System Settings → Notifications → Applications → KEXP*. Air breaks never notify. |
 | The window ignores my theme | You are probably running a pip-installed PySide6. Use the distribution package. |
 | "Not in the archive yet" | That part of the show hasn't been published. Try again in a few hours. |
+| Spotify sign-in fails | Check that the redirect URI is exactly `http://127.0.0.1/callback`, that **Web API** is ticked, and that the app's owner has Premium. Another account must be added under **User Management**. |
+| "Not found on Spotify" | The song isn't on Spotify, or is listed too differently to match safely. Search for it in Spotify instead. |
 | Silence after a network drop | The app retries after 2 s, 4 s, 8 s and so on, up to once a minute. The status line shows "Reconnecting…". |
 
 ## How it works
@@ -184,6 +224,10 @@ kexp -v         log details to the terminal (for troubleshooting)
   there, and passes the audio to the player. It only accepts connections from
   this computer, only forwards to KEXP's archive server, and needs a random
   code that changes each run.
+- **Spotify:** sign-in uses Spotify's browser flow for desktop apps (PKCE),
+  so no secret is stored in the app. The browser returns to a one-time
+  listener on 127.0.0.1. Before adding a song, the app checks the playlist so
+  nothing is added twice, even after reconnecting.
 - **Tray bars:** the app reads a copy of the decoded audio, measures four
   frequency bands 15 times a second, and compares each band with its own
   recent average.
@@ -222,6 +266,9 @@ src/kexp/
   archive_proxy.py   Local relay that starts archive MP3s at a given time
   mp3.py             MP3 header parsing, for time -> byte position
   nowplaying.py      Playlist polling (live or archive time), cover art
+  spotify.py         Spotify sign-in, search and KEXP Favorites playlist
+  spotify_match.py   Matching KEXP plays to Spotify tracks (no Qt; unit tested)
+  spotify_dialog.py  "Connect Spotify" setup dialog
   tracks.py          API response parsing (no Qt; unit tested)
   notifier.py        Desktop notifications via notify-send
   spectrum.py        Audio -> four bar levels (numpy; unit tested)
