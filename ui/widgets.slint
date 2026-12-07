@@ -1,0 +1,113 @@
+// Small building blocks in the look of Qt's Breeze widgets. Nothing here sets
+// a colour by hand: everything comes from the palette, which the native style
+// takes from the Plasma colour scheme.
+
+import { Palette } from "std-widgets.slint";
+
+// System font size (from the Plasma settings) and derived text styles.
+export global Theme {
+    in property <length> font-size: 13.333px;
+    in property <string> font-family: "Noto Sans";
+    out property <brush> secondary: Palette.foreground.transparentize(45%);
+}
+
+// A flat ("auto-raise") tool button: an icon, optionally with text beside it.
+export component ToolButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <length> icon-size: 22px;
+    in property <bool> enabled: true;
+    in property <bool> checked;
+    in property <string> tooltip;
+    in property <bool> show-arrow;
+    in property <image> arrow-icon;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 3px;
+    border-width: (touch.has-hover && root.enabled) || root.checked ? 1px : 0px;
+    border-color: Palette.accent-background;
+    background: !root.enabled ? transparent
+        : touch.pressed || root.checked ? Palette.accent-background.transparentize(65%)
+        : touch.has-hover ? Palette.accent-background.transparentize(85%)
+        : transparent;
+
+    layout := HorizontalLayout {
+        padding: 4px;
+        padding-left: root.text == "" ? 4px : 6px;
+        padding-right: root.text == "" && !root.show-arrow ? 4px : 6px;
+        spacing: 6px;
+        alignment: center;
+        Image {
+            source: root.icon;
+            width: root.icon-size;
+            height: root.icon-size;
+            opacity: root.enabled ? 1.0 : 0.4;
+            y: (parent.height - self.height) / 2;
+        }
+        if root.text != "": Text {
+            text: root.text;
+            color: Palette.foreground;
+            opacity: root.enabled ? 1.0 : 0.5;
+            font-size: Theme.font-size;
+            vertical-alignment: center;
+        }
+        if root.show-arrow: Image {
+            source: root.arrow-icon;
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+        if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
+    }
+}
+
+// The filled heart for saved songs, in the accent colour.
+export component Heart inherits Path {
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: Palette.accent-background;
+    commands: "M12 20.5C5 15.5 2 12 2 8.25C2 5.4 4.3 3.5 6.9 3.5C9.1 3.5 10.9 4.7 12 6.5C13.1 4.7 14.9 3.5 17.1 3.5C19.7 3.5 22 5.4 22 8.25C22 12 19 15.5 12 20.5Z";
+}
+
+// A heart button: outline icon to save, filled (and disabled) once saved.
+export component HeartButton inherits ToolButton {
+    in property <bool> saved;
+    in property <image> outline;
+    icon: root.saved ? @image-url("") : root.outline;
+    enabled: !root.saved;
+    if root.saved: Heart {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
+    }
+}
+
+// Plain-text label (API text is never markup), optionally secondary.
+export component Label inherits Text {
+    in property <float> scale: 1.0;
+    in property <bool> secondary;
+    in property <bool> bold;
+    font-size: Theme.font-size * root.scale;
+    font-weight: root.bold ? 700 : 400;
+    color: root.secondary ? Theme.secondary : Palette.foreground;
+    wrap: word-wrap;
+    horizontal-stretch: 1;
+}
+
+// A label the user can select and copy.
+export component SelectableLabel inherits StyledText {
+    in property <float> scale: 1.0;
+    in property <bool> secondary;
+    default-font-size: Theme.font-size * root.scale;
+    default-color: root.secondary ? Theme.secondary : Palette.foreground;
+    selectable: true;
+    horizontal-stretch: 1;
+}

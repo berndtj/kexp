@@ -1,0 +1,42 @@
+[package]
+name = "kexp"
+version = "0.2.0"
+edition = "2024"
+description = "KEXP 90.3 FM radio player for the system tray"
+license = "LicenseRef-unknown"
+publish = false
+
+[dependencies]
+slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "backend-qt", "image-default-formats"] }
+ksni = "0.3"
+gstreamer = "0"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros", "io-util", "signal"] }
+reqwest = { version = "0", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0", features = ["serde", "unstable-locales"] }
+sha1 = "0"
+sha2 = "0"
+base64 = "0"
+rand = "0"
+url = "2"
+image = { version = "0", default-features = false, features = ["jpeg", "png", "webp"] }
+tiny-skia = "0"
+notify-rust = { version = "4", default-features = false, features = ["z"] }
+realfft = "3"
+regex = "1"
+unicode-normalization = "0"
+freedesktop-icons = "0"
+clap = { version = "4", features = ["derive"] }
+log = "0"
+env_logger = "0"
+futures = "0"
+open = "5"
+
+[build-dependencies]
+slint-build = "1"
+
+[profile.release]
+lto = "thin"
+strip = true

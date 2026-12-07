@@ -30,8 +30,9 @@ Regenerate them with `scripts/make_screenshots.py`.</sub>
 ./packaging/arch/build.sh --install
 ```
 
-This builds a pacman package from the source tree and installs it. Any
-missing build tools are installed with `sudo pacman`. Then start **KEXP**
+This compiles the app with Cargo, builds a pacman package from the source
+tree and installs it. Any missing build tools (`cargo`) are installed with
+`sudo pacman`. Then start **KEXP**
 from the application launcher, or run `kexp`.
 
 - **Start at login:** `cp /usr/share/applications/kexp.desktop ~/.config/autostart/`
@@ -39,16 +40,15 @@ from the application launcher, or run `kexp`.
 
 ### Other distributions
 
-You need Python 3.11 or newer, PySide6 6.8 or newer, PyGObject, numpy,
-`notify-send` (libnotify), and GStreamer 1.20 or newer with the base, good and
-libav plugin sets (plus the PipeWire plugin on PipeWire systems). Use your distribution's PySide6 package
-rather than pip's: pip's bundles its own Qt, which cannot load the Plasma
-theme.
+You need Rust 1.85 or newer (Cargo), Qt 6 (the base libraries), and
+GStreamer 1.20 or newer with the base, good and libav plugin sets. Sound goes
+out through the PulseAudio API, which PipeWire provides with `pipewire-pulse`.
 
 ```sh
-pip install --user --no-deps .   # dependencies come from your distribution
+cargo build --release
+install -Dm755 target/release/kexp ~/.local/bin/kexp
 install -Dm644 data/kexp.desktop ~/.local/share/applications/kexp.desktop
-install -Dm644 src/kexp/resources/icons/kexp-bars.svg \
+install -Dm644 resources/icons/kexp-bars.svg \
     ~/.local/share/icons/hicolor/scalable/apps/kexp-bars.svg
 ```
 
@@ -260,10 +260,9 @@ kexp -v         log details to the terminal (for troubleshooting)
 
 ## How it fits into Plasma
 
-- **The window** sets no colours or fonts of its own. It uses your colour
-  scheme, Breeze icons and system fonts, and follows theme changes straight
-  away. This needs the system PySide6 (the pacman package) and
-  `plasma-integration`.
+- **The window** sets no colours or fonts of its own. It reads your colour
+  scheme and font from `~/.config/kdeglobals`, uses Breeze icons drawn in your
+  colours, and follows theme changes within a couple of seconds.
 - **The tray icon** is the four-bar logo, standing still when stopped and
   moving while playing. The app draws it in the panel's text colour. It reads that from your Plasma style (`~/.config/plasmarc`) and
   colour scheme (`~/.config/kdeglobals`), and redraws when you change either.
@@ -276,7 +275,7 @@ kexp -v         log details to the terminal (for troubleshooting)
 |---|---|
 | No tray icon | Your desktop needs StatusNotifierItem support (on GNOME, the AppIndicator extension). Run `kexp -v` for errors. |
 | No song notifications | Check that **Song notifications** is ticked, that Do Not Disturb is off, and *System Settings → Notifications → Applications → KEXP*. Air breaks never notify. |
-| The window ignores my theme | You are probably running a pip-installed PySide6. Use the distribution package. |
+| The window ignores my theme | The window follows the colour scheme and font in `~/.config/kdeglobals`, and Breeze icons (`breeze-icons`). Other desktops get Breeze's light colours. |
 | "Not in the archive yet" | That part of the show hasn't been published. Try again in a few hours. |
 | Spotify sign-in fails | Check that the redirect URI is exactly `http://127.0.0.1/callback`, that **Web API** is ticked, and that the app's owner has Premium. Another account must be added under **User Management**. "Check the Client ID and Client Secret" means one of them is wrong, or the secret was rotated in the dashboard. |
 | "Not found on Spotify" | The song isn't on Spotify, or is listed too differently to match safely. Search for it in Spotify instead. |
@@ -295,7 +294,7 @@ kexp -v         log details to the terminal (for troubleshooting)
 - **Audio engine:** GStreamer. Audio is decoded, converted to 44.1 kHz float,
   then runs through the volume leveller, a three-band EQ, a compressor (Late
   night only) and a limiter (only while the leveller boosts), and out to
-  PipeWire. The network buffer holds 4 seconds, so short Wi-Fi drops don't
+  PipeWire (through its PulseAudio service). The network buffer holds 4 seconds, so short Wi-Fi drops don't
   interrupt the music.
 - **Archive:** KEXP's API gives the 3-hour archive file holding a given moment,
   and the offset into it. GStreamer opens the file and seeks there directly.
@@ -323,52 +322,61 @@ kexp -v         log details to the terminal (for troubleshooting)
 ## Development
 
 ```sh
-python -m venv --system-site-packages .venv   # reuse the system PySide6 and numpy
-source .venv/bin/activate
-pip install -e '.[dev]'
-
-kexp -v -w         # run from the source tree, with logging and the window open
-pytest             # run the tests
-ruff check .       # lint
+cargo run -- -v -w   # run from the source tree, with logging and the window open
+cargo test           # run the tests
+cargo clippy         # lint
 ```
 
-To regenerate the screenshots after changing the UI:
+To regenerate the README screenshots after changing the UI (needs the pacman
+`pyside6`, `python-dbus`, `python-numpy` and `python-pillow`):
 
 ```sh
-QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=kde python3 scripts/make_screenshots.py
+python3 scripts/make_screenshots.py
+```
+
+It runs the app, muted and offscreen, against a stand-in KEXP server with demo
+songs (the hidden `KEXP_API` setting points the app at it).
+
+To check the look against the real station, save the window and dialogs as
+images (hidden test options; `--archive-hours-ago` plays the archive from that
+many hours back):
+
+```sh
+cargo run -- --snapshot /tmp/window.png                         # also window-spotify.png, window-about.png
+cargo run -- --snapshot /tmp/archive.png --archive-hours-ago 5
 ```
 
 ### Source layout
 
 ```
-src/kexp/
-  __main__.py        Command line (argparse, logging)
-  app.py             Starts Qt and connects the parts
-  player.py          GStreamer playback, seeking, sound processing, outputs
-  loudness.py        Volume leveller (numpy; unit tested)
-  api.py             Async client for api.kexp.org
-  archive.py         Two-week show list, archive stream lookup
-  showplaylist.py    The archived show's songs; previous/next song, skipping
-  nowplaying.py      Playlist polling (live or archive time), recent songs, cover art
-  mpris.py           Media keys and Plasma media controls (MPRIS2 over D-Bus)
-  spotify.py         Spotify sign-in, search and KEXP Favorites playlist
-  spotify_match.py   Matching KEXP plays to Spotify tracks (no Qt; unit tested)
-  spotify_dialog.py  "Connect Spotify" setup dialog
-  tracks.py          API response parsing (no Qt; unit tested)
-  notifier.py        Desktop notifications via notify-send
-  spectrum.py        Audio -> four bar levels (numpy; unit tested)
-  visualizer.py      Reads the player's audio, emits bar frames
-  icons.py           Theme icons, tray bars, panel colour lookup
-  menus.py           Archive menu and label helpers
-  tray.py            Tray icon, menu, song notifications
-  window.py          Now Playing window
-  timeline.py        Song-aware seek bar
-  recentlist.py      Recently played list
-  config.py          Settings file
-  resources/icons/   App icon and tray icon (SVG)
+src/
+  main.rs            Command line (clap, logging)
+  app.rs             Starts the event loop and connects the parts
+  rt.rs              Threads: the UI thread and a small tokio runtime for I/O
+  player.rs          GStreamer playback, seeking, sound processing, outputs
+  loudness.rs        Volume leveller (unit tested)
+  api.rs             Client for api.kexp.org
+  archive.rs         Two-week show list, archive stream lookup
+  showplaylist.rs    The archived show's songs; previous/next song, skipping
+  nowplaying.rs      Playlist polling (live or archive time), recent songs, cover art
+  mpris.rs           Media keys and Plasma media controls (MPRIS2 over D-Bus)
+  spotify.rs         Spotify sign-in, search and KEXP Favorites playlist (spotify/tests.rs)
+  spotify_match.rs   Matching KEXP plays to Spotify tracks (unit tested)
+  spotify_errors.rs  Readable Spotify error messages (unit tested)
+  dialogs.rs         "Connect Spotify" setup dialog, About box
+  tracks.rs          API response parsing (unit tested)
+  text.rs            Menu, time and status texts in the system locale
+  notifier.rs        Desktop notifications (freedesktop D-Bus)
+  spectrum.rs        Audio -> four bar levels (unit tested)
+  visualizer.rs      Reads the player's audio, draws bar frames
+  icons.rs           Plasma colours and fonts, theme icons, tray bars
+  tray.rs            Tray icon and menu (StatusNotifierItem)
+  window.rs          Now Playing window
+  config.rs          Settings file
+ui/                  Slint markup: window, seek bar, widgets, dialogs
+resources/icons/     App icon and tray icon (SVG)
 data/kexp.desktop    Launcher entry (also used for autostart)
 packaging/arch/      PKGBUILD and build script
-scripts/             Screenshot generator
-tests/               pytest tests
+scripts/             Screenshot generator (Python)
 docs/screenshots/    README images
 ```

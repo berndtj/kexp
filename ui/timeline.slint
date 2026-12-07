@@ -1,0 +1,139 @@
+// A seek bar for archived shows that knows where the songs are.
+//
+// The groove spans the show (start to end). Gaps in it mark where each song
+// starts, the song being heard is drawn a little taller, and hovering names
+// the song under the pointer. Click or drag to move; the seek happens on
+// release. All colours come from the palette.
+
+import { Palette } from "std-widgets.slint";
+
+// A song's span within the show, as fractions 0..1 of the show.
+export struct Segment {
+    start: float,
+    end: float,
+}
+
+export component Timeline inherits Rectangle {
+    in property <[Segment]> segments;
+    in-out property <float> position; // 0..1
+    in property <bool> has-position;
+    callback seek(float);
+    pure callback hover-text(float) -> string;
+
+    property <length> knob: 7px;
+    property <length> groove: 4px;
+    property <length> current: 8px;
+    property <length> gap: 2px;
+    property <length> left: root.knob;
+    property <length> right: root.width - root.knob;
+    property <bool> dragging;
+    property <float> drag-pos;
+    property <float> shown: root.dragging ? root.drag-pos : root.position;
+    property <bool> hovering: touch.has-hover;
+    property <float> hover-pos: root.frac(touch.mouse-x);
+    property <length> pos-x: root.has-position || root.dragging ? root.x-of(root.shown) : root.left;
+    property <brush> base: Palette.foreground.transparentize(78%);
+    property <brush> played: Palette.accent-background;
+    property <brush> hover-color: Palette.foreground.transparentize(60%);
+
+    pure function x-of(f: float) -> length {
+        root.left + clamp(f, 0, 1) * (root.right - root.left)
+    }
+    pure function frac(x: length) -> float {
+        clamp((x - root.left) / max(1px, root.right - root.left), 0, 1)
+    }
+
+    preferred-width: 300px;
+    min-width: 60px;
+    height: 2 * root.knob + 6px;
+    horizontal-stretch: 1;
+
+    // The groove: songs as separate pieces, talk/breaks as a thin line.
+    Rectangle {
+        x: root.left;
+        y: (root.height - self.height) / 2;
+        width: root.right - root.left;
+        height: 1.5px;
+        border-radius: 0.75px;
+        background: root.base;
+    }
+    if root.segments.length == 0: Rectangle {
+        x: root.left;
+        y: (root.height - self.height) / 2;
+        width: root.right - root.left;
+        height: root.groove;
+        border-radius: root.groove / 2;
+        background: root.base;
+    }
+    if root.segments.length == 0: Rectangle {
+        x: root.left;
+        y: (root.height - self.height) / 2;
+        width: max(0px, root.pos-x - root.left);
+        height: root.groove;
+        border-radius: root.groove / 2;
+        background: root.played;
+    }
+    // Heard talk between songs.
+    if root.segments.length > 0: Rectangle {
+        x: root.left;
+        y: (root.height - self.height) / 2;
+        width: max(0px, root.pos-x - root.left);
+        height: 1.5px;
+        border-radius: 0.75px;
+        background: root.played;
+    }
+    for seg in root.segments: Rectangle {
+        property <length> x0: root.x-of(seg.start) + root.gap / 2;
+        property <length> x1: root.x-of(seg.end) - root.gap / 2;
+        property <bool> is-current: (root.has-position || root.dragging) && root.shown >= seg.start && root.shown < seg.end;
+        property <bool> is-hovered: root.hovering && root.hover-pos >= seg.start && root.hover-pos < seg.end;
+        property <length> tall: self.is-current ? root.current : root.groove;
+        x: self.x0;
+        y: (root.height - self.tall) / 2;
+        width: max(0px, self.x1 - self.x0);
+        height: self.tall;
+        visible: self.x1 - self.x0 >= 0.5px;
+        border-radius: self.tall / 2;
+        background: self.is-hovered ? root.hover-color : root.base;
+        // The part already heard, in the highlight colour.
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: clamp(root.pos-x - parent.x0, 0px, parent.width);
+            height: parent.height;
+            border-radius: parent.border-radius;
+            background: root.played;
+        }
+    }
+
+    if root.has-position || root.dragging: Rectangle {
+        property <length> radius: root.dragging || root.hovering ? root.knob : root.knob - 2px;
+        x: root.pos-x - self.radius;
+        y: root.height / 2 - self.radius;
+        width: 2 * self.radius;
+        height: 2 * self.radius;
+        border-radius: self.radius;
+        background: root.played;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.dragging = true;
+                root.drag-pos = root.frac(self.mouse-x);
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && root.dragging {
+                root.drag-pos = root.frac(self.mouse-x);
+                root.position = root.drag-pos; // show it there until the player catches up
+                root.dragging = false;
+                root.seek(root.drag-pos);
+            }
+        }
+        moved => {
+            if root.dragging {
+                root.drag-pos = root.frac(self.mouse-x);
+            }
+        }
+        Tooltip { text: @markdown("\{root.hover-text(root.hover-pos)}"); }
+    }
+}
