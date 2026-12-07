@@ -1,0 +1,645 @@
+// The Now Playing window, the Connect Spotify dialog and the About box.
+//
+// Theme awareness: nothing here sets a colour, font family or margin by hand.
+// Text uses the palette (secondary lines are the text colour, faded), icons
+// come from the icon theme, and the native style draws the controls. On
+// Plasma that means the active colour scheme, Breeze icons and system fonts.
+
+import { Slider, ListView, ScrollView, LineEdit, Button, Palette } from "std-widgets.slint";
+import { Theme, ToolButton, HeartButton, Label, SelectableLabel } from "widgets.slint";
+import { Timeline, Segment } from "timeline.slint";
+
+export { Theme, Segment }
+
+// Icons from the theme, loaded by the app.
+export global Icons {
+    in property <image> app;
+    in property <image> disc;
+    in property <image> play;
+    in property <image> stop;
+    in property <image> skip-backward;
+    in property <image> seek-backward;
+    in property <image> seek-forward;
+    in property <image> skip-forward;
+    in property <image> love;
+    in property <image> volume;
+    in property <image> live;
+    in property <image> archive;
+    in property <image> arrow-down;
+    in property <image> copy;
+    in property <image> visible;
+    in property <image> browser;
+    in property <image> apply;
+}
+
+export struct RecentRow {
+    title: string,
+    detail: string,
+    thumb: image,
+    has-thumb: bool,
+    saved: bool,
+    heart-tip: string,
+}
+
+export struct Airing {
+    label: string,
+    show-id: int,
+}
+
+export struct Program {
+    name: string,
+    airings: [Airing],
+}
+
+component Artwork inherits Rectangle {
+    in property <image> art;
+    in property <bool> has-art;
+    width: 160px;
+    height: 160px;
+    border-radius: 6px;
+    clip: true;
+    background: root.has-art ? transparent : Palette.alternate-background;
+    if root.has-art: Image {
+        width: 100%;
+        height: 100%;
+        source: root.art;
+        image-fit: cover;
+    }
+    if !root.has-art: Image {
+        x: 40px;
+        y: 40px;
+        width: 80px;
+        height: 80px;
+        source: Icons.disc;
+        opacity: 0.4;
+    }
+}
+
+component RecentItem inherits Rectangle {
+    in property <RecentRow> item;
+    in property <bool> now;
+    in property <bool> can-jump;
+    callback save();
+    callback jump();
+    height: 44px;
+
+    touch := TouchArea {
+        enabled: root.can-jump && !root.now;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.jump(); }
+        if root.can-jump && !root.now: Tooltip { text: @markdown("Play from this song"); }
+    }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: 6px;
+        Rectangle {
+            width: 36px;
+            height: 36px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.has-thumb ? root.item.thumb : Icons.disc;
+                image-fit: cover;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 0px;
+            Label {
+                text: root.item.title;
+                bold: root.now;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+            Label {
+                text: root.item.detail;
+                secondary: true;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HeartButton {
+                saved: root.item.saved;
+                outline: Icons.love;
+                icon-size: 16px;
+                tooltip: root.item.heart-tip;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+export component NowPlayingWindow inherits Window {
+    title: "KEXP: Now Playing";
+    icon: Icons.app;
+    min-width: 500px;
+    preferred-width: 560px;
+    default-font-size: Theme.font-size;
+    default-font-family: Theme.font-family;
+
+    // Now playing
+    in property <string> track-title: "KEXP 90.3 FM";
+    in property <string> artist;
+    in property <string> album;
+    in property <string> show-name;
+    in property <image> art;
+    in property <bool> has-art;
+
+    // Controls
+    in property <bool> playing;
+    in property <bool> live: true;
+    in property <bool> muted;
+    in-out property <float> volume: 80;
+    in property <bool> favorite-visible;
+    in property <bool> favorite-saved;
+    in property <string> favorite-tip;
+    in property <string> status-text: "Stopped · Live";
+    in property <string> status-tip;
+
+    // Archive timeline
+    in property <bool> timeline-visible;
+    in property <string> show-start;
+    in property <string> show-end;
+    in property <[Segment]> segments;
+    in-out property <float> position;
+    in property <bool> has-position;
+
+    in property <[Program]> programs;
+    in property <[RecentRow]> recent;
+
+    callback toggle();
+    callback toggle-mute();
+    callback volume-changed(int);
+    callback favorite();
+    callback previous();
+    callback back();
+    callback forward();
+    callback next();
+    callback seek(float);
+    pure callback hover-text(float) -> string;
+    callback go-live();
+    callback play-archive(int);
+    callback save-recent(int);
+    callback jump-recent(int);
+    callback close-window();
+    callback quit();
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control && (event.text == "w" || event.text == "W") {
+                root.close-window();
+                return accept;
+            }
+            if event.modifiers.control && (event.text == "q" || event.text == "Q") {
+                root.quit();
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.close-window();
+                return accept;
+            }
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
+            }
+            if event.text == " " {
+                root.toggle();
+                return accept;
+            }
+            if event.text == "m" || event.text == "M" {
+                root.toggle-mute();
+                return accept;
+            }
+            if event.text == "f" || event.text == "F" {
+                if root.favorite-visible && !root.favorite-saved {
+                    root.favorite();
+                }
+                return accept;
+            }
+            if !root.live && event.text == Key.LeftArrow {
+                if event.modifiers.shift { root.back(); } else { root.previous(); }
+                return accept;
+            }
+            if !root.live && event.text == Key.RightArrow {
+                if event.modifiers.shift { root.forward(); } else { root.next(); }
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: start;
+                    Artwork {
+                        art: root.art;
+                        has-art: root.has-art;
+                    }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    SelectableLabel {
+                        text: @markdown("**\{root.track-title}**");
+                        scale: 1.4;
+                    }
+                    if root.artist != "": SelectableLabel {
+                        text: @markdown("\{root.artist}");
+                        scale: 1.1;
+                    }
+                    if root.album != "": SelectableLabel {
+                        text: @markdown("\{root.album}");
+                        secondary: true;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    if root.show-name != "": SelectableLabel {
+                        text: @markdown("\{root.show-name}");
+                        scale: 0.9;
+                        secondary: true;
+                    }
+                }
+            }
+
+            if root.timeline-visible: HorizontalLayout {
+                spacing: 6px;
+                Label {
+                    text: root.show-start;
+                    scale: 0.85;
+                    secondary: true;
+                    wrap: no-wrap;
+                    horizontal-stretch: 0;
+                    vertical-alignment: center;
+                }
+                Timeline {
+                    segments: root.segments;
+                    position <=> root.position;
+                    has-position: root.has-position;
+                    seek(f) => { root.seek(f); }
+                    hover-text(f) => { return root.hover-text(f); }
+                }
+                Label {
+                    text: root.show-end;
+                    scale: 0.85;
+                    secondary: true;
+                    wrap: no-wrap;
+                    horizontal-stretch: 0;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 2px;
+                if !root.live: ToolButton {
+                    icon: Icons.skip-backward;
+                    tooltip: "Previous song (←)";
+                    clicked => { root.previous(); }
+                }
+                if !root.live: ToolButton {
+                    icon: Icons.seek-backward;
+                    tooltip: "Back 15 minutes (Shift+←)";
+                    clicked => { root.back(); }
+                }
+                ToolButton {
+                    icon: root.playing ? Icons.stop : Icons.play;
+                    icon-size: 33px;
+                    tooltip: root.playing ? "Stop (Space)" : "Play (Space)";
+                    clicked => { root.toggle(); }
+                }
+                if !root.live: ToolButton {
+                    icon: Icons.seek-forward;
+                    tooltip: "Forward 15 minutes (Shift+→)";
+                    clicked => { root.forward(); }
+                }
+                if !root.live: ToolButton {
+                    icon: Icons.skip-forward;
+                    tooltip: "Next song (→)";
+                    clicked => { root.next(); }
+                }
+                if root.favorite-visible: VerticalLayout {
+                    alignment: center;
+                    HeartButton {
+                        saved: root.favorite-saved;
+                        outline: Icons.love;
+                        tooltip: root.favorite-tip;
+                        clicked => { root.favorite(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        icon: Icons.volume;
+                        checked: root.muted;
+                        tooltip: root.muted ? "Unmute (M)" : "Mute (M)";
+                        clicked => { root.toggle-mute(); }
+                    }
+                }
+                Slider {
+                    minimum: 0;
+                    maximum: 100;
+                    step: 1;
+                    value <=> root.volume;
+                    horizontal-stretch: 1;
+                    changed(v) => { root.volume-changed(round(v)); }
+                    Tooltip { text: @markdown("Volume"); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                Label {
+                    text: root.status-text;
+                    scale: 0.9;
+                    secondary: true;
+                    wrap: no-wrap;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    if root.status-tip != "": TouchArea {
+                        Tooltip { text: @markdown("\{root.status-tip}"); }
+                    }
+                }
+                if !root.live: ToolButton {
+                    icon: Icons.live;
+                    text: "Live";
+                    icon-size: 16px;
+                    tooltip: "Back to the live stream";
+                    clicked => { root.go-live(); }
+                }
+                archive-button := ToolButton {
+                    icon: Icons.archive;
+                    text: "Archive";
+                    icon-size: 16px;
+                    show-arrow: true;
+                    arrow-icon: Icons.arrow-down;
+                    tooltip: "Play a show from the last two weeks";
+                    checked: false;
+                    clicked => { archive-menu.show({ x: 0, y: self.height }); }
+                    archive-menu := ContextMenuArea {
+                        Menu {
+                            if root.programs.length == 0: MenuItem {
+                                title: "Loading shows…";
+                                enabled: false;
+                            }
+                            for program in root.programs: Menu {
+                                title: program.name;
+                                for airing in program.airings: MenuItem {
+                                    title: airing.label;
+                                    activated => { root.play-archive(airing.show-id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 6px; }
+            Label {
+                text: "Recently played";
+                scale: 0.9;
+                bold: true;
+                wrap: no-wrap;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 4 * 44px + 2px;
+                border-width: 1px;
+                border-color: Palette.border;
+                border-radius: 3px;
+                background: Palette.alternate-background;
+                clip: true;
+                if root.recent.length == 0: Label {
+                    x: 8px;
+                    y: 8px;
+                    text: "Recently played songs appear here.";
+                    secondary: true;
+                }
+                ListView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    for row[i] in root.recent: RecentItem {
+                        item: row;
+                        now: i == 0;
+                        can-jump: !root.live;
+                        save => { root.save-recent(i); }
+                        jump => { root.jump-recent(i); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SpotifyDialog inherits Window {
+    title: "Connect Spotify";
+    icon: Icons.app;
+    min-width: 520px;
+    preferred-width: 560px;
+    default-font-size: Theme.font-size;
+    default-font-family: Theme.font-family;
+
+    in property <string> redirect-uri;
+    in-out property <string> client-id;
+    in-out property <string> client-secret;
+    in property <string> status;
+    in property <bool> status-error;
+    in property <bool> paste-visible;
+    in property <bool> connect-enabled;
+    in-out property <string> pasted;
+    property <bool> secret-shown;
+
+    callback open-link(string);
+    callback credentials-edited();
+    callback connect();
+    callback finish-paste();
+    callback cancel();
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+
+        // Slint's markdown has no paragraph spacing: one block per paragraph.
+        VerticalLayout {
+            spacing: 10px;
+            padding-bottom: 4px;
+            StyledText {
+                default-font-size: Theme.font-size;
+                default-font-family: Theme.font-family;
+                default-color: Palette.foreground;
+                link-color: Palette.accent-background;
+                link-clicked(url) => { root.open-link(url); }
+                text: @markdown("Spotify only lets apps like this one connect through a Spotify app that **you** register (free, about two minutes):");
+            }
+            StyledText {
+                default-font-size: Theme.font-size;
+                default-font-family: Theme.font-family;
+                default-color: Palette.foreground;
+                link-color: Palette.accent-background;
+                link-clicked(url) => { root.open-link(url); }
+                text: @markdown("1. Open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and choose **Create app**. Any name works, for example “KEXP tray”.\n2. Under **Redirect URIs**, add the address below, and tick **Web API**.\n3. Save, open the app's **Settings**, and copy its **Client ID** and **Client secret** (under *View client secret*) into the boxes below.");
+            }
+            StyledText {
+                default-font-size: Theme.font-size;
+                default-font-family: Theme.font-family;
+                default-color: Palette.foreground;
+                link-color: Palette.accent-background;
+                link-clicked(url) => { root.open-link(url); }
+                text: @markdown("Spotify requires the app's owner to have **Premium**. To let other accounts connect, add them under **User Management** (up to five).");
+            }
+            StyledText {
+                default-font-size: Theme.font-size;
+                default-font-family: Theme.font-family;
+                default-color: Palette.foreground;
+                link-color: Palette.accent-background;
+                link-clicked(url) => { root.open-link(url); }
+                text: @markdown("KEXP asks only for permission to create playlists and add songs to them, to read your playlists so a song is never added twice, and to read your account's country so it finds versions of songs available to you. Songs you save go into a private playlist called **KEXP Favorites**, created the first time you save one.");
+            }
+        }
+
+        Label { text: "Redirect URI to add:"; wrap: no-wrap; }
+        HorizontalLayout {
+            spacing: 6px;
+            redirect-edit := LineEdit {
+                text: root.redirect-uri;
+                read-only: true;
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: "Copy";
+                icon: Icons.copy;
+                clicked => {
+                    redirect-edit.select-all();
+                    redirect-edit.copy();
+                    redirect-edit.clear-selection();
+                }
+            }
+        }
+
+        Label { text: "Client ID:"; wrap: no-wrap; }
+        LineEdit {
+            text <=> root.client-id;
+            placeholder-text: "Client ID (32 characters)";
+            edited => { root.credentials-edited(); }
+        }
+
+        Label { text: "Client Secret:"; wrap: no-wrap; }
+        HorizontalLayout {
+            spacing: 6px;
+            LineEdit {
+                text <=> root.client-secret;
+                placeholder-text: "Client Secret (32 characters)";
+                input-type: root.secret-shown ? InputType.text : InputType.password;
+                horizontal-stretch: 1;
+                edited => { root.credentials-edited(); }
+            }
+            ToolButton {
+                icon: Icons.visible;
+                icon-size: 16px;
+                checked: root.secret-shown;
+                tooltip: "Show the secret";
+                clicked => { root.secret-shown = !root.secret-shown; }
+            }
+        }
+
+        if root.status != "": SelectableLabel {
+            text: @markdown("\{root.status}");
+            secondary: !root.status-error;
+        }
+
+        // Fallback when the browser can't reach KEXP after approving access
+        // (sandboxed browser, HTTPS-only mode): paste the address instead.
+        if root.paste-visible: VerticalLayout {
+            spacing: 6px;
+            StyledText {
+                default-font-size: Theme.font-size;
+    default-font-family: Theme.font-family;
+                default-color: Palette.foreground;
+                text: @markdown("Browser says it **can't connect** after you approve? Copy the whole address from its address bar (it starts with *http://127.0.0.1*) and paste it here:");
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                LineEdit {
+                    text <=> root.pasted;
+                    placeholder-text: "http://127.0.0.1:…/callback?code=…";
+                    horizontal-stretch: 1;
+                    accepted => { root.finish-paste(); }
+                }
+                Button {
+                    text: "Finish";
+                    icon: Icons.apply;
+                    enabled: root.pasted.character-count > 0;
+                    clicked => { root.finish-paste(); }
+                }
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            Button {
+                text: "Connect in browser";
+                icon: Icons.browser;
+                primary: true;
+                enabled: root.connect-enabled;
+                clicked => { root.connect(); }
+            }
+            Button {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+        }
+    }
+}
+
+export component AboutDialog inherits Window {
+    in property <string> window-title: "About KEXP";
+    title: root.window-title;
+    icon: Icons.app;
+    default-font-size: Theme.font-size;
+    default-font-family: Theme.font-family;
+    in property <string> version;
+    // Instead of the description: an error message.
+    in property <string> message;
+    callback close-window();
+
+    HorizontalLayout {
+        padding: 16px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: start;
+            Image {
+                source: Icons.app;
+                width: 64px;
+                height: 64px;
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Label { text: "KEXP " + root.version; bold: true; wrap: no-wrap; }
+            if root.message == "": Label { text: "Listen to KEXP 90.3 FM Seattle from your system tray."; wrap: no-wrap; }
+            if root.message == "": Label { text: "Playlist data and artwork: api.kexp.org"; wrap: no-wrap; }
+            if root.message != "": Label { text: root.message; wrap: no-wrap; }
+            HorizontalLayout {
+                alignment: end;
+                Button {
+                    text: "OK";
+                    primary: true;
+                    clicked => { root.close-window(); }
+                }
+            }
+        }
+    }
+}

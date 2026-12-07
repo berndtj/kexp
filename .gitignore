@@ -1,14 +1,5 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
-build/
-dist/
-
-# Tool caches
-.pytest_cache/
-.ruff_cache/
+# Cargo build output
+/target/
 
 # makepkg output (sources, staging, packages, logs)
 packaging/arch/src/

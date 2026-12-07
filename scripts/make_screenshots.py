@@ -1,63 +1,64 @@
 #!/usr/bin/env python3
 """Regenerate the README screenshots in docs/screenshots/.
 
-Renders the app's real widgets offscreen, filled with made-up demo data and
-generated artwork, so the images never depend on what is on air. Run with the
-system Qt (the pacman `pyside6`) so the Breeze style and icons are used:
+Runs the real app (target/release/kexp, built first if needed) against a
+stand-in KEXP server on 127.0.0.1 that serves made-up demo shows, songs,
+generated artwork and synthetic audio, so the images never depend on what is
+on air. Nothing is played aloud: the app runs muted, with its own settings in
+a temporary directory, and its window is drawn offscreen.
 
-    QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=kde \
-        python3 scripts/make_screenshots.py
+    python3 scripts/make_screenshots.py
 
-The tray animation runs the real BandAnalyzer on synthetic music. Needs numpy
-and Pillow (for the GIF).
+- window-live.png, window-archive-dark.png: the app's --snapshot option.
+- tray-menu.png: the tray menu, read from the running app over D-Bus and drawn
+  with Qt menus (as Plasma draws it) in the Breeze style.
+- tray-animation.gif: the tray icon frames the app publishes while playing
+  synthetic music, on light and dark panels.
+
+Needs PySide6 (the pacman `pyside6`, for the Breeze style), dbus-python,
+numpy and Pillow. Briefly shows a KEXP icon in the tray while it runs.
 """
 
 import io
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
-OUT = ROOT / "docs" / "screenshots"
-
+import dbus
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QBuffer, QObject, QPointF, Qt, Signal
-from PySide6.QtGui import (
-    QColor,
-    QImage,
-    QLinearGradient,
-    QPainter,
-    QPalette,
-    QPixmap,
-    QRadialGradient,
-)
-from PySide6.QtWidgets import QApplication
 
-app = QApplication(sys.argv)
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "docs" / "screenshots"
+APP = ROOT / "target" / "release" / "kexp"
 
-from kexp.config import Config
-from kexp.icons import bars_icon, levels_to_heights
-from kexp.player import Player, Status
-from kexp.spectrum import SAMPLE_RATE, BandAnalyzer
-from kexp.tracks import Show, Track
-from kexp.tray import TrayIcon
-from kexp.visualizer import Visualizer
-from kexp.window import NowPlayingWindow
+# The app runs on the normal desktop session (for the tray and D-Bus); only
+# this script's own Qt (for drawing menus) is offscreen.
+APP_ENV = dict(os.environ)
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ.setdefault("QT_QPA_PLATFORMTHEME", "kde")
+
+from PySide6.QtGui import QActionGroup, QColor, QIcon, QPainter, QPixmap  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
+
+qt = QApplication(sys.argv)
 
 LIGHT_PANEL, LIGHT_TEXT = "#eff0f1", "#232629"
 DARK_PANEL, DARK_TEXT = "#202326", "#fcfcfc"
-BREEZE_DARK = {
-    "Window": "#202326", "WindowText": "#fcfcfc", "Base": "#141618",
-    "AlternateBase": "#1d1f22", "Text": "#fcfcfc", "Button": "#292c30",
-    "ButtonText": "#fcfcfc", "Highlight": "#3daee9", "HighlightedText": "#fcfcfc",
-    "PlaceholderText": "#a1a9b1", "ToolTipBase": "#292c30", "ToolTipText": "#fcfcfc",
-}  # fmt: skip
 
 
 # --- demo data ----------------------------------------------------------------
-
 
 PALETTES = [
     ("#1b3a4b", "#f2a541", "#f25c54", "#f7b267", "#4f9d69"),
@@ -67,42 +68,41 @@ PALETTES = [
 ]
 
 
-def demo_artwork(size: int = 500, seed: int = 0) -> QPixmap:
-    """Original abstract cover art: overlapping soft circles on a gradient."""
+def rgb(color: str) -> np.ndarray:
+    return np.array([int(color[i : i + 2], 16) for i in (1, 3, 5)], dtype=np.float64)
+
+
+def demo_artwork(size: int = 500, seed: int = 0) -> bytes:
+    """Original abstract cover art: overlapping soft circles on a gradient (JPEG)."""
     rng = np.random.default_rng(seed)
     c0, c1, *dots = PALETTES[seed % len(PALETTES)] if seed else PALETTES[0]
-    pixmap = QPixmap(size, size)
-    p = QPainter(pixmap)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    bg = QLinearGradient(0, 0, size, size)
-    bg.setColorAt(0, QColor(c0))
-    bg.setColorAt(1, QColor(c1))
-    p.fillRect(pixmap.rect(), bg)
+    y, x = np.mgrid[0:size, 0:size] + 0.5
+    t = ((x + y) / (2 * size))[..., None]
+    img = rgb(c0) * (1 - t) + rgb(c1) * t
     spots = [(0.30, 0.35, 0.28), (0.65, 0.55, 0.33), (0.45, 0.75, 0.18)]
     if seed:
         spots = [
             (rng.uniform(0.2, 0.8), rng.uniform(0.2, 0.8), rng.uniform(0.15, 0.35)) for _ in spots
         ]
-    for (x, y, r), color in zip(spots, dots, strict=True):
-        glow = QRadialGradient(QPointF(x * size, y * size), r * size)
-        c = QColor(color)
-        glow.setColorAt(0, c)
-        c.setAlpha(0)
-        glow.setColorAt(1, c)
-        p.setBrush(glow)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QPointF(x * size, y * size), r * size, r * size)
-    p.end()
-    return pixmap
+    for (cx, cy, r), color in zip(spots, dots, strict=True):
+        d = np.hypot(x - cx * size, y - cy * size) / (r * size)
+        a = np.clip(1 - d, 0, 1)[..., None]
+        img = img * (1 - a) + rgb(color) * a
+    out = io.BytesIO()
+    Image.fromarray(img.round().astype(np.uint8)).save(out, "JPEG", quality=90)
+    return out.getvalue()
+
+
+NOW = datetime.now().astimezone().replace(microsecond=0)
 
 
 def at(days_ago: int, hour: int, minute: int = 0) -> datetime:
-    day = datetime.now().astimezone() - timedelta(days=days_ago)
-    return day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    day = NOW - timedelta(days=days_ago)
+    return day.replace(hour=hour, minute=minute, second=0)
 
 
-DEMO_SHOWS = [
-    Show(i, name, [host], start=at(days, hour))
+SHOWS = [
+    {"id": i, "program_name": name, "host_names": [host], "start": at(days, hour)}
     for i, (days, hour, name, host) in enumerate(
         [
             (1, 1, "Variety Mix", "Night Owl"),
@@ -120,7 +120,8 @@ DEMO_SHOWS = [
         ]
     )
 ]
-DEMO_SONGS = [  # (minutes into the show, title, artist)
+SHOW = SHOWS[2]  # the one the screenshots play
+SONGS = [  # (minutes into the show, title, artist)
     (2, "Morning Static", "Paper Lighthouse"),
     (6, "Ferry Schedule", "The Tidal Clerks"),
     (11, "Slow Ascent", "Marlow & Finch"),
@@ -135,204 +136,50 @@ DEMO_SONGS = [  # (minutes into the show, title, artist)
     (49, "Second Guess", "Oak & Wire"),
 ]
 for minute in range(53, 180, 4):
-    DEMO_SONGS.append(
-        (minute, None, None) if minute % 5 == 0 else (minute, "Demo Song", "Demo Artist")
-    )
+    SONGS.append((minute, None, None) if minute % 5 == 0 else (minute, "Demo Song", "Demo Artist"))
+FEATURED = 9  # "Lanterns Over the Sound": the song on screen
+FEATURED_AT = SHOW["start"] + timedelta(minutes=SONGS[FEATURED][0])
+ARCHIVE_AT = SHOW["start"] + timedelta(minutes=42)  # where the archive shot plays
 
 
-def demo_plays(show: Show) -> list[Track]:
-    return [
-        Track(
-            play_id=100 + i,
-            title=title or "Air break",
-            artist=artist or "",
-            airbreak=title is None,
-            airdate=show.start + timedelta(minutes=minute),
-            show_id=show.show_id,
-        )
-        for i, (minute, title, artist) in enumerate(DEMO_SONGS)
-    ]
+def plays(shift: timedelta = timedelta(0)) -> list[dict]:
+    """The show's plays, newest first; `shift` moves them in time (live)."""
+    out = []
+    for i, (minute, title, artist) in enumerate(SONGS):
+        play = {
+            "id": 100 + i,
+            "airdate": SHOW["start"] + timedelta(minutes=minute) + shift,
+            "show": SHOW["id"],
+            "play_type": "airbreak" if title is None else "trackplay",
+        }
+        if title is not None:
+            play |= {"song": title, "artist": artist, "album": "", "release_date": ""}
+            play["thumbnail_uri"] = f"/art/{100 + i}-thumb.jpg"
+        if i == FEATURED:
+            play |= {"album": "Placeholder Skies", "release_date": "2026-03-06"}
+            play["image_uri"] = "/art/0.jpg"
+        out.append(play)
+    return sorted(out, key=lambda p: p["airdate"], reverse=True)
 
 
-DEMO_PLAYS = demo_plays(DEMO_SHOWS[2])
-DEMO_TRACK = Track(
-    play_id=109,
-    title="Lanterns Over the Sound",
-    artist="The Example Ensemble",
-    album="Placeholder Skies",
-    release_year="2026",
-    show_id=DEMO_SHOWS[2].show_id,
-    airdate=DEMO_SHOWS[2].start + timedelta(minutes=40),
-)
+# --- audio ----------------------------------------------------------------------
+
+RATE = 44_100
 
 
-class DemoArchive(QObject):
-    """Stands in for kexp.archive.Archive: just the show list."""
-
-    shows_changed = Signal()
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.shows = sorted(DEMO_SHOWS, key=lambda s: s.start, reverse=True)
-
-
-class DemoNowPlaying(QObject):
-    """Stands in for kexp.nowplaying.NowPlaying with a fixed track."""
-
-    changed = Signal()
-    track_changed = Signal(object)
-    recent_changed = Signal()
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.track, self.show = DEMO_TRACK, DEMO_SHOWS[2]
-        self.artwork, self.artwork_path, self.active = demo_artwork(), None, True
-        heard = [t for t in DEMO_PLAYS if not t.airbreak and t.airdate < DEMO_TRACK.airdate]
-        self.recent = [DEMO_TRACK, *reversed(heard)]
-
-    def load_thumbnail(self, track, done) -> None:
-        done(demo_artwork(80, seed=track.play_id))
+def wav_header(rate: int, channels: int, bits: int, data_bytes: int) -> bytes:
+    block = channels * bits // 8
+    return (
+        b"RIFF" + struct.pack("<I", min(data_bytes + 36, 0xFFFFFFFF)) + b"WAVE"
+        + b"fmt " + struct.pack("<IHHIIHH", 16, 1, channels, rate, rate * block, block, bits)
+        + b"data" + struct.pack("<I", min(data_bytes, 0xFFFFFFFF))
+    )  # fmt: skip
 
 
-class DemoShowPlaylist(QObject):
-    """Stands in for kexp.showplaylist.ShowPlaylist."""
-
-    changed = Signal()
-
-    def __init__(self, archived: bool) -> None:
-        super().__init__()
-        show = DEMO_SHOWS[2]
-        self.active = archived
-        self.show = show if archived else None
-        self.start = show.start if archived else None
-        self.end = show.start + timedelta(hours=3) if archived else None
-        self.tracks = DEMO_PLAYS if archived else []
-
-    def previous_song(self) -> None: ...
-
-    def next_song(self) -> None: ...
-
-    def skip(self, delta) -> None: ...
-
-
-class DemoSpotify(QObject):
-    """Stands in for kexp.spotify.Spotify: connected, nothing saved yet."""
-
-    state_changed = Signal()
-    login_finished = Signal(bool, str)
-    connected, display_name, client_id, playlist_url = True, "Demo Listener", "", ""
-    client_secret, needs_reconnect = "", False
-
-    def is_saved(self, track) -> bool:
-        return False
-
-    def sign_in(self, client_id: str, client_secret: str) -> None:
-        pass
-
-    def sign_out(self) -> None:
-        pass
-
-
-def pretend_playing(player: Player, show: Show | None = None) -> None:
-    """Put the player into a 'playing' state without any audio."""
-    player._wanted = True
-    if show is not None:
-        player._show = show
-        player._resume_at = show.start + timedelta(minutes=42)
-        player.airtime = lambda: player._resume_at
-    player._set_status(Status.PLAYING)
-    player.source_changed.emit()
-
-
-def save(pixmap: QPixmap | QImage, name: str) -> None:
-    OUT.mkdir(parents=True, exist_ok=True)
-    pixmap.save(str(OUT / name))
-    print("wrote", OUT / name)
-
-
-# --- screenshots ----------------------------------------------------------------
-
-
-def window_shots() -> None:
-    archive, nowplaying = DemoArchive(), DemoNowPlaying()
-
-    player = Player("high", 60)
-    pretend_playing(player)
-    window = NowPlayingWindow(
-        player,
-        nowplaying,
-        archive,
-        DemoSpotify(),
-        DemoShowPlaylist(archived=False),
-        on_favorite=lambda: None,
-        on_save_track=lambda _t: None,
-    )
-    window._refresh_track()
-    window.resize(560, window.sizeHint().height())
-    window.show()
-    save(window.grab(), "window-live.png")
-
-    original = QApplication.palette()
-    dark = QPalette(original)
-    for role, color in BREEZE_DARK.items():
-        dark.setColor(getattr(QPalette.ColorRole, role), QColor(color))
-    QApplication.setPalette(dark)
-    archived = Player("high", 60)
-    pretend_playing(archived, DEMO_SHOWS[2])
-    window2 = NowPlayingWindow(
-        archived,
-        nowplaying,
-        archive,
-        DemoSpotify(),
-        DemoShowPlaylist(archived=True),
-        on_favorite=lambda: None,
-        on_save_track=lambda _t: None,
-    )
-    window2._refresh_track()
-    window2.resize(560, window2.sizeHint().height())
-    window2.show()
-    window2._refresh_status()
-    save(window2.grab(), "window-archive-dark.png")
-    QApplication.setPalette(original)
-    window.close()
-    window2.close()
-
-
-def menu_shot() -> None:
-    player = Player("high", 75)
-    pretend_playing(player)
-    config = Config(path=Path("/dev/null"))
-    tray = TrayIcon(
-        config, player, DemoNowPlaying(), Visualizer(player), DemoArchive(), DemoSpotify()
-    )
-    tray._refresh()
-
-    main = tray.menu.grab()
-    archive_menu = tray.archive_menu
-    archive_menu.adjustSize()
-    archive = archive_menu.grab()
-    day_menu = archive_menu.actions()[0].menu()
-    day_menu.adjustSize()
-    day = day_menu.grab()
-
-    # Lay the menus out as they cascade: main -> Archive -> a day.
-    archive_y = tray.menu.actionGeometry(tray.archive_menu.menuAction()).top()
-    pad, overlap = 16, 6
-    width = main.width() + archive.width() + day.width() - 2 * overlap + 2 * pad
-    height = max(main.height(), archive_y + archive.height(), archive_y + day.height()) + 2 * pad
-    canvas = QPixmap(width, height)
-    canvas.fill(QColor(LIGHT_PANEL))
-    p = QPainter(canvas)
-    p.drawPixmap(pad, pad, main)
-    p.drawPixmap(pad + main.width() - overlap, pad + archive_y, archive)
-    p.drawPixmap(pad + main.width() + archive.width() - 2 * overlap, pad + archive_y, day)
-    p.end()
-    save(canvas, "tray-menu.png")
-
-
-def synthetic_music(seconds: float) -> np.ndarray:
-    """120 bpm: kick on the beat, hi-hat off the beat, a bass line and chords."""
-    t = np.arange(int(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+def synthetic_music(seconds: float) -> bytes:
+    """120 bpm: kick on the beat, hi-hat off the beat, a bass line and chords.
+    16-bit stereo; loops seamlessly every 8 seconds."""
+    t = np.arange(int(seconds * RATE)) / RATE
     beat = (t * 2) % 1  # position within each beat (0..1)
     kick = np.sin(2 * np.pi * 55 * t) * np.exp(-beat * 18)
     rng = np.random.default_rng(7)
@@ -342,35 +189,226 @@ def synthetic_music(seconds: float) -> np.ndarray:
     bass = 0.35 * np.sin(2 * np.pi * np.array([82, 98, 73, 110])[bar] * t)
     swell = 0.5 + 0.5 * np.sin(2 * np.pi * 0.25 * t)
     chord = sum(np.sin(2 * np.pi * f * t) for f in (440, 554, 659)) * 0.12 * swell
-    return (0.6 * kick + hat + bass + chord).astype(np.float32)
+    mono = np.clip((0.6 * kick + hat + bass + chord) * 0.5, -1, 1)
+    return (np.repeat(mono, 2) * 32767).astype("<i2").tobytes()
 
 
-def tray_gif() -> None:
-    fps, step = 15, SAMPLE_RATE // 15
-    audio = synthetic_music(8)
-    analyzer = BandAnalyzer()
-    frames = []
-    for i in range(0, len(audio) - step, step):
-        analyzer.push(audio[i : i + step])
-        levels = analyzer.update()
-        if i >= 4 * SAMPLE_RATE:  # let the automatic gain settle first
-            frames.append(levels_to_heights(levels))
+MUSIC = synthetic_music(8)
+SILENCE = bytes(len(MUSIC))
+# The live stream plays MUSIC only for the tray animation, where the app is
+# muted; the other shots show an unmuted app playing silence.
+music_on = threading.Event()
+ARCHIVE_RATE, ARCHIVE_BYTES = 8000, 8000 * 3 * 3600  # 3 hours of 8-bit mono silence
 
-    def panel(heights) -> Image.Image:
-        cell, icon = 72, 44  # 22 px icon at 2x
-        img = QImage(cell * 2, cell, QImage.Format.Format_ARGB32)
-        p = QPainter(img)
+
+# --- the stand-in server --------------------------------------------------------
+
+
+def iso(when: datetime) -> str:
+    return when.isoformat()
+
+
+def arg_time(query: dict, key: str) -> datetime | None:
+    value = query.get(key, [None])[0]
+    return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args) -> None:
+        pass
+
+    def send(self, body: bytes, kind: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def json(self, data) -> None:
+        def encode(value):
+            if isinstance(value, datetime):
+                return iso(value)
+            raise TypeError(value)
+
+        self.send(json.dumps(data, default=encode).encode(), "application/json")
+
+    def do_GET(self) -> None:  # noqa: N802
+        url = urlparse(self.path)
+        query = parse_qs(url.query)
+        try:
+            self.route(url.path, query)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def route(self, path: str, query: dict) -> None:
+        if path == "/v2/shows/":
+            self.json({"results": [show_json(s) for s in sorted(SHOWS, key=lambda s: s["start"], reverse=True)]})
+        elif m := re.fullmatch(r"/v2/shows/(\d+)/", path):
+            self.json(show_json(SHOWS[int(m[1])]))
+        elif path == "/v2/plays/":
+            after, before = arg_time(query, "airdate_after"), arg_time(query, "airdate_before")
+            if before is None:  # live: the featured song is on air now
+                found = [p for p in plays(NOW - timedelta(minutes=1) - FEATURED_AT) if p["airdate"] <= NOW]
+            else:
+                found = [p for p in plays() if p["airdate"] <= before and (after is None or p["airdate"] >= after)]
+            limit = int(query.get("limit", ["20"])[0])
+            self.json({"results": [p | {"image_uri": self.absolute(p.get("image_uri")), "thumbnail_uri": self.absolute(p.get("thumbnail_uri"))} for p in found[:limit]]})
+        elif path == "/get_streaming_url/":
+            when = arg_time(query, "timestamp")
+            show = max((s for s in SHOWS if s["start"] <= when), key=lambda s: s["start"])
+            offset = (when - show["start"]).total_seconds()
+            self.json({"sg-url": self.absolute(f"/archive/{show['id']}.wav"), "sg-offset": offset})
+        elif m := re.fullmatch(r"/art/(\d+)(-thumb)?\.jpg", path):
+            self.send(demo_artwork(80 if m[2] else 500, seed=int(m[1])), "image/jpeg")
+        elif path.startswith("/stream/"):
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/x-wav")
+            self.end_headers()
+            self.wfile.write(wav_header(RATE, 2, 16, 0xFFFFFFF0))
+            while True:
+                self.wfile.write(MUSIC if music_on.is_set() else SILENCE)
+        elif path.startswith("/archive/"):
+            self.archive_file()
+        else:
+            self.send_error(404)
+
+    def absolute(self, path: str | None) -> str:
+        return f"http://127.0.0.1:{self.server.server_port}{path}" if path else ""
+
+    def archive_file(self) -> None:
+        """A 3-hour block of silence, with byte ranges for seeking."""
+        header = wav_header(ARCHIVE_RATE, 1, 8, ARCHIVE_BYTES)
+        total = len(header) + ARCHIVE_BYTES
+        start = 0
+        if m := re.fullmatch(r"bytes=(\d+)-\d*", self.headers.get("Range", "")):
+            start = min(int(m[1]), total)
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Type", "audio/x-wav")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(total - start))
+        if start:
+            self.send_header("Content-Range", f"bytes {start}-{total - 1}/{total}")
+        self.end_headers()
+        if start < len(header):
+            self.wfile.write(header[start:])
+            start = len(header)
+        silence = b"\x80" * 65536
+        for _ in range(start, total, len(silence)):
+            self.wfile.write(silence)
+
+
+def show_json(show: dict) -> dict:
+    return {
+        "id": show["id"],
+        "program_name": show["program_name"],
+        "host_names": show["host_names"],
+        "start_time": show["start"],
+        "image_uri": "",
+    }
+
+
+def start_server() -> str:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}"
+
+
+# --- running the app ----------------------------------------------------------
+
+
+def settings(base: Path, dark: bool = False, volume: int = 60, muted: bool = False) -> Path:
+    """A config dir: Breeze Light or Dark, Noto Sans 10, connected to Spotify."""
+    home = base / ("dark" if dark else "light")
+    (home / "kexp").mkdir(parents=True, exist_ok=True)
+    scheme = Path("/usr/share/color-schemes") / ("BreezeDark.colors" if dark else "BreezeLight.colors")
+    colors = scheme.read_text() if scheme.exists() else ""
+    general = "[General]\nfont=Noto Sans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1\n"
+    icons = f"[Icons]\nTheme={'breeze-dark' if dark else 'breeze'}\n"
+    (home / "kdeglobals").write_text(f"{general}\n{icons}\n{colors}")
+    (home / "plasmarc").write_text(f"[Theme]\nname={'breeze-dark' if dark else 'default'}\n")
+    config = {"quality": "high", "volume": volume, "muted": muted, "autoplay": False, "notifications": False,
+              "animate_icon": True, "sound": "normal", "leveling": True, "output": ""}  # fmt: skip
+    (home / "kexp" / "config.json").write_text(json.dumps(config))
+    spotify = {
+        "client_id": "0" * 32, "client_secret": "0" * 32, "refresh_token": "demo",
+        "access_token": "demo", "expires_at": time.time() + 86400, "display_name": "Demo Listener",
+        "scope": "playlist-modify-private playlist-modify-public playlist-read-private user-read-private",
+        "saved": {},
+    }  # fmt: skip
+    (home / "kexp" / "spotify.json").write_text(json.dumps(spotify))
+    return home
+
+
+def app_env(server: str, home: Path, cache: Path, offscreen: bool) -> dict:
+    env = APP_ENV | {"KEXP_API": server, "XDG_CONFIG_HOME": str(home), "XDG_CACHE_HOME": str(cache)}
+    if offscreen:  # the KDE platform theme reads the colour scheme
+        env |= {"QT_QPA_PLATFORM": "offscreen", "QT_QPA_PLATFORMTHEME": "kde"}
+    return env
+
+
+def snapshot(env: dict, args: list[str], name: str, work: Path) -> None:
+    shot = work / name  # --snapshot also saves the dialogs beside it; keep only this
+    subprocess.run([APP, *args, "--snapshot", shot], env=env, check=True, timeout=60)
+    save(QPixmap(str(shot)), name)
+
+
+def save(image: QPixmap, name: str) -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
+    image.save(str(OUT / name))
+    print("wrote", OUT / name)
+
+
+def window_shots(server: str, work: Path) -> None:
+    light = app_env(server, settings(work), work / "cache", offscreen=True)
+    snapshot(light, ["--play"], "window-live.png", work)
+    dark = app_env(server, settings(work, dark=True), work / "cache", offscreen=True)
+    hours = (NOW - ARCHIVE_AT).total_seconds() / 3600
+    snapshot(dark, ["--archive-hours-ago", f"{hours:.4f}"], "window-archive-dark.png", work)
+
+
+# --- tray: icon frames and menu -------------------------------------------------
+
+
+def tray_item(bus: dbus.SessionBus, pid: int) -> str:
+    name = f"org.kde.StatusNotifierItem-{pid}-1"
+    for _ in range(100):
+        if bus.name_has_owner(name):
+            return name
+        time.sleep(0.1)
+    raise SystemExit("the app's tray icon did not appear")
+
+
+def icon_alpha(pixmaps, size: int = 44) -> np.ndarray:
+    """The size x size tray pixmap (ARGB32, network order) as an alpha mask."""
+    for w, h, data in pixmaps:
+        if w == size and h == size:
+            return np.frombuffer(bytes(data), np.uint8).reshape(h, w, 4)[..., 0].copy()
+    raise SystemExit(f"no {size} px tray icon")
+
+
+def record_icon(props: dbus.Interface, seconds: float, fps: int = 15) -> list[np.ndarray]:
+    """Sample the published tray icon `fps` times a second."""
+    frames, start = [], time.monotonic()
+    for i in range(int(seconds * fps)):
+        time.sleep(max(0.0, start + i / fps - time.monotonic()))
+        frames.append(icon_alpha(props.Get("org.kde.StatusNotifierItem", "IconPixmap")))
+    return frames
+
+
+def tray_gif(frames: list[np.ndarray], fps: int = 15) -> None:
+    cell, size = 72, frames[0].shape[0]
+
+    def panel(alpha: np.ndarray) -> Image.Image:
+        img = Image.new("RGB", (cell * 2, cell))
         for i, (bg, fg) in enumerate(((LIGHT_PANEL, LIGHT_TEXT), (DARK_PANEL, DARK_TEXT))):
-            p.fillRect(i * cell, 0, cell, cell, QColor(bg))
-            pix = bars_icon(heights, QColor(fg)).pixmap(icon, icon)
-            p.drawPixmap(i * cell + (cell - icon) // 2, (cell - icon) // 2, pix)
-        p.end()
-        buf = QBuffer()
-        buf.open(QBuffer.OpenModeFlag.WriteOnly)
-        img.save(buf, "PNG")
-        return Image.open(io.BytesIO(bytes(buf.data()))).convert("RGB")
+            img.paste(Image.new("RGB", (cell, cell), bg), (i * cell, 0))
+            bars = Image.new("RGB", (size, size), fg)
+            spot = (i * cell + (cell - size) // 2, (cell - size) // 2)
+            img.paste(bars, spot, Image.fromarray(alpha, "L"))
+        return img
 
-    images = [panel(h) for h in frames]
+    images = [panel(a) for a in frames]
     OUT.mkdir(parents=True, exist_ok=True)
     images[0].save(
         OUT / "tray-animation.gif",
@@ -382,7 +420,129 @@ def tray_gif() -> None:
     print("wrote", OUT / "tray-animation.gif", f"({len(images)} frames)")
 
 
+def menu_label(text: str) -> str:
+    """dbusmenu label ("__" is a literal underscore) -> QAction text."""
+    return text.replace("&", "&&").replace("__", "_")
+
+
+def build_menu(node, parent: QMenu | None = None) -> QMenu:
+    """A QMenu from a dbusmenu layout node (id, properties, children)."""
+    menu = QMenu(parent)
+    group = None
+    for child in node[2]:
+        _id, props, kids = child
+        props = {str(k): v for k, v in props.items()}
+        if props.get("visible", True) is False:
+            continue
+        if props.get("type") == "separator":
+            menu.addSeparator()
+            group = None
+            continue
+        label = menu_label(str(props.get("label", "")))
+        if kids:
+            sub = build_menu(child, menu)
+            action = sub.menuAction()
+            action.setText(label)
+            menu.addMenu(sub)
+        else:
+            action = menu.addAction(label)
+        if "icon-data" in props:
+            pixmap = QPixmap()
+            pixmap.loadFromData(bytes(props["icon-data"]))
+            action.setIcon(QIcon(pixmap))
+        elif props.get("icon-name"):
+            action.setIcon(QIcon.fromTheme(str(props["icon-name"])))
+        toggle = str(props.get("toggle-type", ""))
+        if toggle:
+            action.setCheckable(True)
+            action.setChecked(int(props.get("toggle-state", 0)) == 1)
+            if toggle == "radio":
+                group = group or QActionGroup(menu)
+                group.addAction(action)
+        else:
+            group = None
+        action.setEnabled(bool(props.get("enabled", True)))
+    return menu
+
+
+def find(menu: QMenu, text: str) -> QMenu:
+    for action in menu.actions():
+        if action.menu() and action.text().replace("&&", "&") == text:
+            return action.menu()
+    raise SystemExit(f"no {text!r} submenu")
+
+
+def grab(menu: QMenu) -> QPixmap:
+    menu.adjustSize()
+    return menu.grab()
+
+
+def menu_shot(layout) -> None:
+    main = build_menu(layout)
+    archive = find(main, "Archive")
+    day = find(archive, SHOW["program_name"])
+    main_pix, archive_pix, day_pix = grab(main), grab(archive), grab(day)
+
+    # Lay the menus out as they cascade: main -> Archive -> a show's airings.
+    archive_y = main.actionGeometry(archive.menuAction()).top()
+    day_y = archive_y + archive.actionGeometry(day.menuAction()).top()
+    pad, overlap = 16, 6
+    width = main_pix.width() + archive_pix.width() + day_pix.width() - 2 * overlap + 2 * pad
+    height = max(main_pix.height(), archive_y + archive_pix.height(), day_y + day_pix.height()) + 2 * pad
+    canvas = QPixmap(width, height)
+    canvas.fill(QColor(LIGHT_PANEL))
+    p = QPainter(canvas)
+    p.drawPixmap(pad, pad, main_pix)
+    p.drawPixmap(pad + main_pix.width() - overlap, pad + archive_y, archive_pix)
+    p.drawPixmap(pad + main_pix.width() + archive_pix.width() - 2 * overlap, pad + day_y, day_pix)
+    p.end()
+    save(canvas, "tray-menu.png")
+
+
+def run_in_tray(server: str, home: Path, work: Path):
+    """Start the app playing live; return it and its tray item's D-Bus name."""
+    env = app_env(server, home, work / "cache", offscreen=True)
+    app = subprocess.Popen([APP, "--play"], env=env)
+    return app, tray_item(dbus.SessionBus(), app.pid)
+
+
+def stop(app: subprocess.Popen) -> None:
+    app.terminate()
+    app.wait(timeout=10)
+
+
+def tray_shots(server: str, work: Path) -> None:
+    bus = dbus.SessionBus()
+
+    music_on.set()
+    app, item = run_in_tray(server, settings(work, muted=True), work)
+    try:
+        props = dbus.Interface(bus.get_object(item, "/StatusNotifierItem"), "org.freedesktop.DBus.Properties")
+        time.sleep(6)  # connect, then let the bars' automatic gain settle
+        tray_gif(record_icon(props, seconds=4))
+    finally:
+        stop(app)
+        music_on.clear()
+
+    app, item = run_in_tray(server, settings(work, volume=75), work)
+    try:
+        time.sleep(3)  # playing, with the song and its artwork loaded
+        menu = dbus.Interface(bus.get_object(item, "/MenuBar"), "com.canonical.dbusmenu")
+        _revision, layout = menu.GetLayout(0, -1, dbus.Array([], signature="s"))
+        menu_shot(layout)
+    finally:
+        stop(app)
+
+
+def main() -> None:
+    subprocess.run(["cargo", "build", "--release", "--quiet"], cwd=ROOT, check=True)
+    server = start_server()
+    with tempfile.TemporaryDirectory(prefix="kexp-shots-") as tmp:
+        work = Path(tmp)
+        window_shots(server, work)
+        tray_shots(server, work)
+    shutil.rmtree(ROOT / "scripts" / "__pycache__", ignore_errors=True)
+
+
 if __name__ == "__main__":
-    window_shots()
-    menu_shot()
-    tray_gif()
+    main()
