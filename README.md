@@ -40,9 +40,49 @@ from the application launcher, or run `kexp`.
 
 ### Other distributions
 
-You need Rust 1.85 or newer (Cargo), Qt 6 (the base libraries), and
-GStreamer 1.20 or newer with the base, good and libav plugin sets. Sound goes
-out through the PulseAudio API, which PipeWire provides with `pipewire-pulse`.
+To run, KEXP needs Qt 6 and GStreamer 1.20 or newer with these plugins:
+
+| What | Why | Debian / Ubuntu | Fedora |
+|---|---|---|---|
+| Base plugins | Playback, format conversion, volume | `gstreamer1.0-plugins-base` | `gstreamer1-plugins-base` |
+| Good plugins | HTTPS streaming, MP3, equalizer, compressor, limiter | `gstreamer1.0-plugins-good` | `gstreamer1-plugins-good` |
+| libav plugin | AAC decoding (the default *High quality* stream) | `gstreamer1.0-libav` | `gstreamer1-plugin-libav` |
+| PulseAudio plugin | Sound output (`pulsesink`) | `gstreamer1.0-pulseaudio` | included in good plugins |
+| PipeWire plugin | Lists output devices in the **Output** menu | `gstreamer1.0-pipewire` | `pipewire-gstreamer` |
+| TLS for GLib | The streams are HTTPS | `glib-networking` | `glib-networking` |
+| PulseAudio server | PipeWire's PulseAudio service | `pipewire-pulse` | `pipewire-pulseaudio` |
+| Qt Wayland (recommended) | Native windows on Wayland; without it Qt uses XWayland | `qt6-wayland` | `qt6-qtwayland` |
+| Breeze icons (recommended) | Icons in the window and menus | `breeze-icon-theme` | `breeze-icon-theme` |
+
+```sh
+# Debian / Ubuntu
+sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    gstreamer1.0-libav gstreamer1.0-pulseaudio gstreamer1.0-pipewire \
+    glib-networking pipewire-pulse qt6-wayland breeze-icon-theme
+
+# Fedora
+sudo dnf install gstreamer1-plugins-base gstreamer1-plugins-good \
+    gstreamer1-plugin-libav pipewire-gstreamer glib-networking \
+    pipewire-pulseaudio qt6-qtwayland breeze-icon-theme
+```
+
+Building also needs Rust 1.85 or newer (Cargo), a C/C++ compiler, `pkg-config`, `qmake6`, and the
+development headers for GLib, GStreamer, fontconfig and Qt 6:
+
+```sh
+# Debian / Ubuntu
+sudo apt install build-essential pkg-config libglib2.0-dev libgstreamer1.0-dev \
+    libfontconfig-dev qt6-base-dev qmake6
+
+# Fedora
+sudo dnf install gcc gcc-c++ pkgconf-pkg-config glib2-devel gstreamer1-devel \
+    fontconfig-devel qt6-qtbase-devel
+```
+
+If Cargo prints `Could not find a Qt installation`, the build still finishes,
+but the app quits as soon as it starts. Install the Qt 6 packages above and
+rebuild. If you have more than one Qt installed, point `QMAKE` at the Qt 6
+one, for example `QMAKE=/usr/bin/qmake6 cargo build --release`.
 
 ```sh
 cargo build --release
@@ -279,7 +319,7 @@ kexp -v         log details to the terminal (for troubleshooting)
 | "Not in the archive yet" | That part of the show hasn't been published. Try again in a few hours. |
 | Spotify sign-in fails | Check that the redirect URI is exactly `http://127.0.0.1/callback`, that **Web API** is ticked, and that the app's owner has Premium. Another account must be added under **User Management**. "Check the Client ID and Client Secret" means one of them is wrong, or the secret was rotated in the dashboard. |
 | "Not found on Spotify" | The song isn't on Spotify, or is listed too differently to match safely. Search for it in Spotify instead. |
-| No sound | Check **Output** in the tray menu, and that *KEXP* isn't muted in Plasma's volume control. Run `kexp -v` to see GStreamer errors; a missing plugin package (`gst-plugins-good`, `gst-libav`) shows up there. |
+| No sound | Check **Output** in the tray menu, and that *KEXP* isn't muted in Plasma's volume control. Run `kexp -v` to see GStreamer errors; a missing plugin package shows up there. Install the packages listed under [Other distributions](#other-distributions) (on Arch: `gst-plugins-good`, `gst-libav`). If only *Standard quality* plays, the libav plugin is missing. |
 | No media controls | Another copy of KEXP may already be running. Check with `busctl --user list \| grep mpris`. |
 | Silence after a network drop | The app retries after 2 s, 4 s, 8 s and so on, up to once a minute. The status line shows "Reconnecting…". |
 
