@@ -41,8 +41,18 @@ const BREEZE_ACCENT: Rgb = [0x3d, 0xae, 0xe9];
 
 // --- KDE settings ----------------------------------------------------------
 
-pub fn plasma_config_files() -> [PathBuf; 2] {
-    [config_home().join("plasmarc"), config_home().join("kdeglobals")]
+/// The user's Plasma settings files, each before the defaults its global
+/// theme (look-and-feel package) writes to kdedefaults/: a value in the first
+/// wins, as with KConfig's cascade. Kubuntu, for one, sets its Plasma style
+/// only in kdedefaults/plasmarc.
+pub fn plasma_config_files() -> [PathBuf; 4] {
+    let (config, defaults) = (config_home(), config_home().join("kdedefaults"));
+    [config.join("plasmarc"), defaults.join("plasmarc"), config.join("kdeglobals"), defaults.join("kdeglobals")]
+}
+
+/// A value from the first of `paths` that sets it.
+fn cascade(paths: &[PathBuf], section: &str, key: &str) -> Option<String> {
+    paths.iter().find_map(|p| ini(p, section, key))
 }
 
 /// One value from a KDE ini file (case-sensitive keys).
@@ -64,7 +74,7 @@ fn ini(path: &Path, section: &str, key: &str) -> Option<String> {
 }
 
 fn kdeglobals(section: &str, key: &str) -> Option<String> {
-    ini(&plasma_config_files()[1], section, key)
+    cascade(&plasma_config_files()[2..], section, key)
 }
 
 fn rgb(text: &str) -> Option<Rgb> {
@@ -92,15 +102,44 @@ fn window_color() -> Rgb {
 
 /// Best guess at the Plasma panel's text colour.
 ///
-/// Plasma styles other than the default one ("Breeze Dark", "Breeze Light",
-/// third-party) have their own colours; the default follows the colour
-/// scheme in kdeglobals.
+/// A Plasma style with its own colours file ("Breeze Dark", Kubuntu's,
+/// third-party) paints the panel in those; the default style follows the
+/// colour scheme in kdeglobals.
 pub fn panel_text_color() -> Rgb {
-    let style = ini(&plasma_config_files()[0], "Theme", "name").unwrap_or_else(|| "default".into()).to_lowercase();
-    if style != "default" {
-        return if style.contains("dark") { LIGHT_TEXT } else { DARK_TEXT };
+    let files = plasma_config_files();
+    let style = cascade(&files[..2], "Theme", "name").unwrap_or_else(|| "default".into());
+    if style == "default" {
+        return text_color();
+    }
+    let dirs = plasma_style_dirs();
+    if let Some(color) = dirs
+        .iter()
+        .map(|d| d.join(&style).join("colors"))
+        .find(|p| p.is_file())
+        .and_then(|colors| ini(&colors, "Colors:Window", "ForegroundNormal"))
+        .and_then(|c| rgb(&c))
+    {
+        return color;
+    }
+    // A style that is not installed where we look: guess from its name.
+    if !dirs.iter().any(|d| d.join(&style).is_dir()) && style.to_lowercase().contains("dark") {
+        return LIGHT_TEXT;
     }
     text_color()
+}
+
+/// Where Plasma styles are installed, the user's own first.
+fn plasma_style_dirs() -> Vec<PathBuf> {
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::config::home().join(".local/share"));
+    let data_dirs = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty());
+    let data_dirs = data_dirs.as_deref().unwrap_or("/usr/local/share:/usr/share");
+    std::iter::once(data_home)
+        .chain(data_dirs.split(':').filter(|d| !d.is_empty()).map(PathBuf::from))
+        .map(|d| d.join("plasma/desktoptheme"))
+        .collect()
 }
 
 /// The system font's family (Qt's default on Plasma: Noto Sans).

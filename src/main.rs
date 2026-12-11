@@ -70,10 +70,35 @@ fn main() {
         eprintln!("kexp: GStreamer is not available: {err}");
         std::process::exit(1);
     }
+    quiet_pipewire_caps_criticals();
     std::process::exit(app::run(app::Options {
         play: args.play,
         show_window: args.window || args.snapshot.is_some(),
         snapshot: args.snapshot,
         archive_hours_ago: args.archive_hours_ago,
     }));
+}
+
+/// GStreamer's PipeWire plugin turns an audio device that supports exactly one
+/// rate or channel count into an integer range whose start equals its end, which
+/// GStreamer rejects with a pair of CRITICAL messages per device. They happen while
+/// the Output menu lists devices, are harmless, and flood the terminal on some
+/// machines (virtual machines in particular), so drop just those two; every other
+/// GStreamer message still goes to GLib's default handler.
+fn quiet_pipewire_caps_criticals() {
+    use gstreamer::glib;
+    glib::log_set_handler(
+        Some("GStreamer"),
+        glib::LogLevels::LEVEL_CRITICAL | glib::LogLevels::LEVEL_WARNING,
+        false,
+        false,
+        |domain, level, message| {
+            if message.contains("gst_value_collect_int_range")
+                || message.contains("range start is not smaller than end")
+            {
+                return;
+            }
+            glib::log_default_handler(domain, level, Some(message));
+        },
+    );
 }
